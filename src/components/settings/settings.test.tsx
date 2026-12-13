@@ -99,4 +99,89 @@ describe('SettingsModal', () => {
     });
     expect(screen.getByText('Kunde inte slutföra säkerhetskopieringen.')).toBeTruthy();
   });
+
+  it('renders reading mode segmented control and 2-finger gestures toggle in Swedish and English', () => {
+    const onUpdateSettings = vi.fn();
+
+    const { rerender } = render(
+      <I18nProvider language="sv">
+        <SettingsModal
+          open={true}
+          settings={DEFAULT_APP_SETTINGS}
+          onUpdateSettings={onUpdateSettings}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    const pageBtn = screen.getByRole('button', { name: 'Sida för sida' });
+    const verticalBtn = screen.getByRole('button', { name: 'Vertikal skroll' });
+    const horizontalBtn = screen.getByRole('button', { name: 'Horisontell skroll' });
+    expect(pageBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(verticalBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(horizontalBtn.getAttribute('aria-pressed')).toBe('false');
+
+    fireEvent.click(verticalBtn);
+    expect(onUpdateSettings).toHaveBeenCalledWith({ readingMode: 'vertical' });
+
+    fireEvent.click(horizontalBtn);
+    expect(onUpdateSettings).toHaveBeenCalledWith({ readingMode: 'horizontal' });
+
+    const gestureSwitch = screen.getByRole('switch', { name: /2-fingersgester/ });
+    expect(gestureSwitch.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(gestureSwitch);
+    expect(onUpdateSettings).toHaveBeenCalledWith({ twoFingerGesturesEnabled: false });
+
+    // English localization
+    rerender(
+      <I18nProvider language="en">
+        <SettingsModal
+          open={true}
+          settings={{
+            ...DEFAULT_APP_SETTINGS,
+            language: 'en',
+            readingMode: 'horizontal',
+            twoFingerGesturesEnabled: false,
+          }}
+          onUpdateSettings={onUpdateSettings}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    expect(screen.getByText('Reading mode')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Page by page' }).getAttribute('aria-pressed')).toBe(
+      'false',
+    );
+    expect(
+      screen.getByRole('button', { name: 'Vertical scroll' }).getAttribute('aria-pressed'),
+    ).toBe('false');
+    expect(
+      screen.getByRole('button', { name: 'Horizontal scroll' }).getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    const enGestureSwitch = screen.getByRole('switch', { name: /2-finger gestures/ });
+    expect(enGestureSwitch.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(enGestureSwitch);
+    expect(onUpdateSettings).toHaveBeenCalledWith({ twoFingerGesturesEnabled: true });
+
+    // Unnormalized undefined checked prop still emits explicit aria-checked="false"
+    rerender(
+      <I18nProvider language="en">
+        <SettingsModal
+          open={true}
+          settings={{
+            ...DEFAULT_APP_SETTINGS,
+            language: 'en',
+            twoFingerGesturesEnabled: undefined as unknown as boolean,
+          }}
+          onUpdateSettings={onUpdateSettings}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    expect(
+      screen.getByRole('switch', { name: /2-finger gestures/ }).getAttribute('aria-checked'),
+    ).toBe('false');
+  });
 });

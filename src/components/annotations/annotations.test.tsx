@@ -13,9 +13,12 @@ import {
   STAMP_LIST,
   StampPalette,
   createDefaultAnnotationToolState,
+  clampToolOpacity,
   cubicSvgPathForPoints,
   getStampsByCategory,
   hitTestItem,
+  resolveAnnotationOpacity,
+  resolveOpacityValue,
   smoothStrokePoints,
   svgPathForPoints,
   useAnnotationSession,
@@ -1165,5 +1168,601 @@ describe('Merged geometry, hidden layers, and PDF export assertions', () => {
 
     rerenderEpoch(<EpochHarness epoch={1} />);
     expect(screen.getByTestId('can-undo').textContent).toBe('false');
+  });
+});
+
+describe('F4: per-tool opacity sliders, i18n, and controlled useAnnotationSession', () => {
+  it('validates clampToolOpacity, resolveOpacityValue, and resolveAnnotationOpacity defaults and edge cases', () => {
+    expect(clampToolOpacity(undefined, 0.48)).toBe(0.48);
+    expect(clampToolOpacity(Number.NaN, 0.48)).toBe(0.48);
+    expect(clampToolOpacity(0.02, 1)).toBe(0.1);
+    expect(clampToolOpacity(1.5, 0.48)).toBe(1);
+    expect(clampToolOpacity(0.48, 1)).toBe(0.48);
+
+    expect(resolveOpacityValue(0, 1)).toBe(0);
+    expect(resolveOpacityValue(-0.5, 1)).toBe(0);
+    expect(resolveOpacityValue(2.5, 0.48)).toBe(1);
+    expect(resolveOpacityValue(undefined, 0.48)).toBe(0.48);
+    expect(resolveOpacityValue(Number.NaN, 0.48)).toBe(0.48);
+
+    expect(
+      resolveAnnotationOpacity({
+        kind: 'stroke',
+        id: 'hl-legacy',
+        layerId: 'default',
+        tool: 'highlighter',
+        points: [{ x: 0.1, y: 0.1 }],
+        color: '#f7c948',
+        width: 0.024,
+      })
+    ).toBe(0.48);
+    expect(
+      resolveAnnotationOpacity({
+        kind: 'stroke',
+        id: 'pen-legacy',
+        layerId: 'default',
+        tool: 'pen',
+        points: [{ x: 0.1, y: 0.1 }],
+        color: '#d64545',
+        width: 0.004,
+      })
+    ).toBe(1);
+    expect(
+      resolveAnnotationOpacity({
+        kind: 'shape',
+        id: 'sh-zero',
+        layerId: 'default',
+        shapeType: 'line',
+        start: { x: 0.1, y: 0.1 },
+        end: { x: 0.4, y: 0.1 },
+        color: '#d64545',
+        width: 0.004,
+        opacity: 0,
+      })
+    ).toBe(0);
+    expect(
+      resolveAnnotationOpacity({
+        kind: 'stamp',
+        id: 'st-nan',
+        layerId: 'default',
+        stampType: 'fermata',
+        position: { x: 0.5, y: 0.5 },
+        scale: 1,
+        color: '#141416',
+        opacity: Number.NaN,
+      })
+    ).toBe(1);
+    expect(
+      resolveAnnotationOpacity({
+        kind: 'text',
+        id: 'tx-high',
+        layerId: 'default',
+        position: { x: 0.2, y: 0.2 },
+        text: 'Forte',
+        fontSize: 0.023,
+        color: '#141416',
+        opacity: 2.5,
+      })
+    ).toBe(1);
+  });
+
+  it('renders separate 10%-100% opacity sliders per tool, hides on select/eraser, and translates Opacity in English', () => {
+    function ToolbarHarness({ language = 'sv' }: { language?: 'sv' | 'en' }) {
+      const [toolState, setToolState] = useState<AnnotationToolState>(() =>
+        createDefaultAnnotationToolState()
+      );
+      return (
+        <div>
+          <span data-testid="hl-op">{toolState.highlighterOpacity}</span>
+          <span data-testid="pen-op">{toolState.penOpacity}</span>
+          <span data-testid="shape-op">{toolState.shapeOpacity}</span>
+          <AnnotationToolbar
+            language={language}
+            toolState={toolState}
+            onToolStateChange={setToolState}
+            layers={[{ id: 'default', name: 'Anteckningar', visible: true }]}
+            activeLayerId="default"
+            onSelectLayer={vi.fn()}
+            onAddLayer={vi.fn()}
+            onToggleLayerVisibility={vi.fn()}
+            onRenameLayer={vi.fn()}
+            onDeleteLayer={vi.fn()}
+            canUndo={false}
+            canRedo={false}
+            onUndo={vi.fn()}
+            onRedo={vi.fn()}
+            showAllAnnotations={true}
+            onToggleShowAllAnnotations={vi.fn()}
+            onOpenStampPalette={vi.fn()}
+            onDone={vi.fn()}
+          />
+        </div>
+      );
+    }
+
+    const { rerender } = render(<ToolbarHarness language="sv" />);
+
+    // Highlighter defaults to 48%
+    const hlSlider = screen.getByLabelText('Transparens: Stämmarkering') as HTMLInputElement;
+    expect(hlSlider.min).toBe('10');
+    expect(hlSlider.max).toBe('100');
+    expect(hlSlider.value).toBe('48');
+    expect(screen.getByText('48%')).toBeTruthy();
+
+    // Pen defaults to 100%, editing pen opacity preserves highlighter & shape opacity
+    fireEvent.click(screen.getByLabelText('Penna'));
+    const penSlider = screen.getByLabelText('Transparens: Penna') as HTMLInputElement;
+    expect(penSlider.value).toBe('100');
+    fireEvent.change(penSlider, { target: { value: '60' } });
+    expect(screen.getByTestId('pen-op').textContent).toBe('0.6');
+    expect(screen.getByTestId('hl-op').textContent).toBe('0.48');
+    expect(screen.getByTestId('shape-op').textContent).toBe('1');
+
+    // Clamp extreme out-of-range inputs
+    fireEvent.change(penSlider, { target: { value: '5' } });
+    expect(screen.getByTestId('pen-op').textContent).toBe('0.1');
+    fireEvent.change(penSlider, { target: { value: '140' } });
+    expect(screen.getByTestId('pen-op').textContent).toBe('1');
+
+    // Shape, Stamp, and Text all expose sliders defaulting to 100%
+    fireEvent.click(screen.getByLabelText('Former'));
+    expect((screen.getByLabelText('Transparens: Former') as HTMLInputElement).value).toBe('100');
+
+    fireEvent.click(screen.getByLabelText('Stämplar'));
+    expect((screen.getByLabelText('Transparens: Stämplar') as HTMLInputElement).value).toBe('100');
+
+    fireEvent.click(screen.getByLabelText('Text'));
+    expect((screen.getByLabelText('Transparens: Text') as HTMLInputElement).value).toBe('100');
+
+    // Select and Eraser do NOT render an opacity slider
+    fireEvent.click(screen.getByLabelText('Välj'));
+    expect(document.querySelector('.notl-sare-opacity-slider')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Suddgummi'));
+    expect(document.querySelector('.notl-sare-opacity-slider')).toBeNull();
+
+    // English translation uses 'Opacity'
+    expect(ANNOTATION_I18N.en.opacity.label).toBe('Opacity');
+    rerender(<ToolbarHarness language="en" />);
+    fireEvent.click(screen.getByLabelText('Highlighter'));
+    expect(screen.getByLabelText('Opacity: Highlighter')).toBeTruthy();
+  });
+
+  it('supports controlled toolState without emitting onToolStateChange on mount or restoreEpoch', () => {
+    const onToolStateChange = vi.fn();
+    const initialControlled: AnnotationToolState = {
+      ...createDefaultAnnotationToolState(),
+      tool: 'pen',
+      penOpacity: 0.72,
+    };
+
+    function ControlledHarness({
+      toolState,
+      epoch,
+    }: {
+      toolState: AnnotationToolState;
+      epoch: number;
+    }) {
+      const [anns, setAnns] = useState<PageAnnotations>(makeBasePageAnnotations());
+      const session = useAnnotationSession({
+        pageAnnotations: anns,
+        onCommit: setAnns,
+        language: 'sv',
+        restoreEpoch: epoch,
+        toolState,
+        onToolStateChange,
+      });
+      return (
+        <div>
+          <span data-testid="ctrl-tool">{session.toolState.tool}</span>
+          <span data-testid="ctrl-op">{session.toolState.penOpacity}</span>
+          <button
+            type="button"
+            onClick={() =>
+              session.setToolState({
+                ...session.toolState,
+                penOpacity: 0.35,
+              })
+            }
+          >
+            change-op
+          </button>
+        </div>
+      );
+    }
+
+    const { rerender } = render(
+      <ControlledHarness toolState={initialControlled} epoch={0} />
+    );
+    expect(screen.getByTestId('ctrl-tool').textContent).toBe('pen');
+    expect(screen.getByTestId('ctrl-op').textContent).toBe('0.72');
+    expect(onToolStateChange).not.toHaveBeenCalled();
+
+    rerender(<ControlledHarness toolState={initialControlled} epoch={1} />);
+    expect(onToolStateChange).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText('change-op'));
+    expect(onToolStateChange).toHaveBeenCalledTimes(1);
+    expect(onToolStateChange.mock.calls[0][0].penOpacity).toBe(0.35);
+    // Controlled prop was not replaced internally until parent updates it
+    expect(screen.getByTestId('ctrl-op').textContent).toBe('0.72');
+  });
+});
+
+describe('F5: AnnotationCanvas opacity creation, rendering, legacy fallback, and clamping', () => {
+  function mockCanvasRect(el: Element) {
+    Object.defineProperty(el, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({
+        left: 0,
+        top: 0,
+        width: 500,
+        height: 707,
+        right: 500,
+        bottom: 707,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+  }
+
+  it('attaches active tool opacity on creation across all 5 tools and preserves opacity when editing existing text', () => {
+    const onChange = vi.fn();
+    const customToolState: AnnotationToolState = {
+      ...createDefaultAnnotationToolState(),
+      tool: 'highlighter',
+      highlighterOpacity: 0.35,
+      penOpacity: 0.62,
+      shapeType: 'line',
+      shapeOpacity: 0.5,
+      stampType: 'breath',
+      stampOpacity: 0.7,
+      textOpacity: 0.8,
+    };
+
+    const { container, rerender } = render(
+      <AnnotationCanvas
+        pageAnnotations={makeBasePageAnnotations()}
+        onChange={onChange}
+        toolState={customToolState}
+        activeLayerId="default"
+        active={true}
+        showAllAnnotations={true}
+        language="sv"
+        pageWidth={500}
+        pageHeight={707}
+      />
+    );
+    const root = container.querySelector('.notl-sare-annotation-root')!;
+    mockCanvasRect(root);
+
+    // 1. Highlighter stroke + draft opacity
+    fireEvent.pointerDown(root, { pointerId: 1, clientX: 50, clientY: 100 });
+    fireEvent.pointerMove(root, { pointerId: 1, clientX: 150, clientY: 100 });
+    const draftHlPath = container.querySelector('.notl-sare-annotation-svg--highlighter path');
+    expect(draftHlPath?.getAttribute('stroke-opacity')).toBe('0.35');
+    fireEvent.pointerUp(root, { pointerId: 1, clientX: 200, clientY: 100 });
+    expect((onChange.mock.calls[0][0] as PageAnnotations).items[0].opacity).toBe(0.35);
+
+    // 2. Pen stroke
+    rerender(
+      <AnnotationCanvas
+        pageAnnotations={makeBasePageAnnotations()}
+        onChange={onChange}
+        toolState={{ ...customToolState, tool: 'pen' }}
+        activeLayerId="default"
+        active={true}
+        showAllAnnotations={true}
+        language="sv"
+        pageWidth={500}
+        pageHeight={707}
+      />
+    );
+    fireEvent.pointerDown(root, { pointerId: 2, clientX: 50, clientY: 200 });
+    fireEvent.pointerMove(root, { pointerId: 2, clientX: 150, clientY: 200 });
+    fireEvent.pointerUp(root, { pointerId: 2, clientX: 200, clientY: 200 });
+    expect((onChange.mock.calls[1][0] as PageAnnotations).items[0].opacity).toBe(0.62);
+
+    // 3. Shape
+    rerender(
+      <AnnotationCanvas
+        pageAnnotations={makeBasePageAnnotations()}
+        onChange={onChange}
+        toolState={{ ...customToolState, tool: 'shape' }}
+        activeLayerId="default"
+        active={true}
+        showAllAnnotations={true}
+        language="sv"
+        pageWidth={500}
+        pageHeight={707}
+      />
+    );
+    fireEvent.pointerDown(root, { pointerId: 3, clientX: 50, clientY: 300 });
+    fireEvent.pointerMove(root, { pointerId: 3, clientX: 200, clientY: 300 });
+    fireEvent.pointerUp(root, { pointerId: 3, clientX: 200, clientY: 300 });
+    expect((onChange.mock.calls[2][0] as PageAnnotations).items[0].opacity).toBe(0.5);
+
+    // 4. Stamp
+    rerender(
+      <AnnotationCanvas
+        pageAnnotations={makeBasePageAnnotations()}
+        onChange={onChange}
+        toolState={{ ...customToolState, tool: 'stamp' }}
+        activeLayerId="default"
+        active={true}
+        showAllAnnotations={true}
+        language="sv"
+        pageWidth={500}
+        pageHeight={707}
+      />
+    );
+    fireEvent.pointerDown(root, { pointerId: 4, clientX: 250, clientY: 350 });
+    fireEvent.pointerUp(root, { pointerId: 4, clientX: 250, clientY: 350 });
+    expect((onChange.mock.calls[3][0] as PageAnnotations).items[0].opacity).toBe(0.7);
+
+    // 5. New text
+    rerender(
+      <AnnotationCanvas
+        pageAnnotations={makeBasePageAnnotations()}
+        onChange={onChange}
+        toolState={{ ...customToolState, tool: 'text' }}
+        activeLayerId="default"
+        active={true}
+        showAllAnnotations={true}
+        language="sv"
+        pageWidth={500}
+        pageHeight={707}
+      />
+    );
+    fireEvent.pointerDown(root, { pointerId: 5, clientX: 100, clientY: 150 });
+    fireEvent.pointerUp(root, { pointerId: 5, clientX: 100, clientY: 150 });
+    fireEvent.change(screen.getByPlaceholderText('Skriv anteckning...'), {
+      target: { value: 'Mjukt' },
+    });
+    fireEvent.click(screen.getByText('Spara'));
+    const createdText = (onChange.mock.calls[4][0] as PageAnnotations).items[0];
+    expect(createdText.opacity).toBe(0.8);
+
+    // 6. Editing existing text preserves its original opacity even if toolState.textOpacity changed
+    const existingTextPage: PageAnnotations = {
+      ...makeBasePageAnnotations(),
+      items: [
+        {
+          kind: 'text',
+          id: 'tx-keep',
+          layerId: 'default',
+          position: { x: 0.2, y: 0.2 },
+          text: 'Original',
+          fontSize: 0.023,
+          color: '#141416',
+          opacity: 0.45,
+        },
+      ],
+    };
+    rerender(
+      <AnnotationCanvas
+        pageAnnotations={existingTextPage}
+        onChange={onChange}
+        toolState={{ ...customToolState, tool: 'text', textOpacity: 0.95 }}
+        activeLayerId="default"
+        active={true}
+        showAllAnnotations={true}
+        language="sv"
+        pageWidth={500}
+        pageHeight={707}
+      />
+    );
+    fireEvent.pointerDown(root, { pointerId: 6, clientX: 115, clientY: 148 });
+    fireEvent.pointerUp(root, { pointerId: 6, clientX: 115, clientY: 148 });
+    fireEvent.change(screen.getByPlaceholderText('Skriv anteckning...'), {
+      target: { value: 'Uppdaterad' },
+    });
+    fireEvent.click(screen.getByText('Spara'));
+    const editedText = (onChange.mock.calls[5][0] as PageAnnotations).items[0];
+    expect(editedText.opacity).toBe(0.45);
+  });
+
+  it('emits numeric SVG opacity attributes for 1.0, legacy undefined, explicit 0, and clamped NaN/out-of-range items', () => {
+    const page: PageAnnotations = {
+      ...makeBasePageAnnotations(),
+      items: [
+        // Legacy highlighter (undefined -> 0.48)
+        {
+          kind: 'stroke',
+          id: 'hl-legacy',
+          layerId: 'default',
+          tool: 'highlighter',
+          points: [
+            { x: 0.1, y: 0.1 },
+            { x: 0.4, y: 0.1 },
+          ],
+          color: '#f7c948',
+          width: 0.024,
+        },
+        // Explicit 1.0 pen & legacy pen
+        {
+          kind: 'stroke',
+          id: 'pen-1',
+          layerId: 'default',
+          tool: 'pen',
+          points: [
+            { x: 0.1, y: 0.2 },
+            { x: 0.4, y: 0.2 },
+          ],
+          color: '#d64545',
+          width: 0.004,
+          opacity: 1,
+        },
+        {
+          kind: 'stroke',
+          id: 'pen-nan',
+          layerId: 'default',
+          tool: 'pen',
+          points: [
+            { x: 0.1, y: 0.25 },
+            { x: 0.4, y: 0.25 },
+          ],
+          color: '#d64545',
+          width: 0.004,
+          opacity: Number.NaN,
+        },
+        // All 5 shapes covering 0, 1, legacy, -0.5, 2.5
+        {
+          kind: 'shape',
+          id: 'sh-line',
+          layerId: 'default',
+          shapeType: 'line',
+          start: { x: 0.1, y: 0.3 },
+          end: { x: 0.4, y: 0.3 },
+          color: '#2563eb',
+          width: 0.004,
+          opacity: 0,
+        },
+        {
+          kind: 'shape',
+          id: 'sh-bracket',
+          layerId: 'default',
+          shapeType: 'bracket',
+          start: { x: 0.1, y: 0.35 },
+          end: { x: 0.12, y: 0.45 },
+          color: '#2563eb',
+          width: 0.004,
+        },
+        {
+          kind: 'shape',
+          id: 'sh-circle',
+          layerId: 'default',
+          shapeType: 'circle',
+          start: { x: 0.3, y: 0.45 },
+          end: { x: 0.36, y: 0.45 },
+          color: '#2563eb',
+          width: 0.004,
+          opacity: 2.5,
+        },
+        {
+          kind: 'shape',
+          id: 'sh-oval',
+          layerId: 'default',
+          shapeType: 'oval',
+          start: { x: 0.5, y: 0.4 },
+          end: { x: 0.7, y: 0.5 },
+          color: '#2563eb',
+          width: 0.004,
+          opacity: -0.5,
+        },
+        {
+          kind: 'shape',
+          id: 'sh-slur',
+          layerId: 'default',
+          shapeType: 'slur',
+          start: { x: 0.2, y: 0.55 },
+          end: { x: 0.6, y: 0.55 },
+          color: '#2563eb',
+          width: 0.004,
+          opacity: 0.55,
+        },
+        // Stamp & Text
+        {
+          kind: 'stamp',
+          id: 'st-legacy',
+          layerId: 'default',
+          stampType: 'breath',
+          position: { x: 0.25, y: 0.7 },
+          scale: 1,
+          color: '#141416',
+        },
+        {
+          kind: 'text',
+          id: 'tx-explicit',
+          layerId: 'default',
+          position: { x: 0.5, y: 0.75 },
+          text: 'Piano',
+          fontSize: 0.023,
+          color: '#141416',
+          opacity: 0.33,
+        },
+      ],
+    };
+
+    const { container } = render(
+      <AnnotationCanvas
+        pageAnnotations={page}
+        onChange={vi.fn()}
+        toolState={createDefaultAnnotationToolState()}
+        activeLayerId="default"
+        active={false}
+        showAllAnnotations={true}
+        language="sv"
+        pageWidth={500}
+        pageHeight={707}
+      />
+    );
+
+    expect(container.innerHTML).not.toContain('NaN');
+
+    const hlPath = container.querySelector('.notl-sare-annotation-svg--highlighter > path');
+    expect(hlPath?.getAttribute('stroke-opacity')).toBe('0.48');
+
+    const fgSvg = container.querySelector(
+      '.notl-sare-annotation-svg:not(.notl-sare-annotation-svg--highlighter)'
+    )!;
+    const fgPaths = fgSvg.querySelectorAll(':scope > path');
+    // 2 pen paths + bracket + slur = 4 paths
+    expect(fgPaths).toHaveLength(4);
+    expect(fgPaths[0].getAttribute('stroke-opacity')).toBe('1');
+    expect(fgPaths[1].getAttribute('stroke-opacity')).toBe('1');
+    expect(fgPaths[2].getAttribute('stroke-opacity')).toBe('1');
+    expect(fgPaths[3].getAttribute('stroke-opacity')).toBe('0.55');
+
+    expect(fgSvg.querySelector('line')?.getAttribute('stroke-opacity')).toBe('0');
+    expect(fgSvg.querySelector('circle')?.getAttribute('stroke-opacity')).toBe('1');
+    expect(fgSvg.querySelector('ellipse')?.getAttribute('stroke-opacity')).toBe('0');
+
+    const groups = fgSvg.querySelectorAll(':scope > g');
+    expect(groups).toHaveLength(2);
+    expect(groups[0].getAttribute('opacity')).toBe('1');
+    expect(groups[1].getAttribute('opacity')).toBe('0.33');
+  });
+
+  it('keeps low-opacity (0.1) and zero-opacity items selectable via select tool', () => {
+    const onChange = vi.fn();
+    const page: PageAnnotations = {
+      ...makeBasePageAnnotations(),
+      items: [
+        {
+          kind: 'stamp',
+          id: 'st-low',
+          layerId: 'default',
+          stampType: 'fermata',
+          position: { x: 0.5, y: 0.5 },
+          scale: 1,
+          color: '#141416',
+          opacity: 0.1,
+        },
+      ],
+    };
+
+    const { container } = render(
+      <AnnotationCanvas
+        pageAnnotations={page}
+        onChange={onChange}
+        toolState={{ ...createDefaultAnnotationToolState(), tool: 'select' }}
+        activeLayerId="default"
+        active={true}
+        showAllAnnotations={true}
+        language="sv"
+        pageWidth={500}
+        pageHeight={707}
+      />
+    );
+    const root = container.querySelector('.notl-sare-annotation-root')!;
+    mockCanvasRect(root);
+
+    fireEvent.pointerDown(root, { pointerId: 1, clientX: 250, clientY: 353.5 });
+    fireEvent.pointerUp(root, { pointerId: 1, clientX: 250, clientY: 353.5 });
+
+    fireEvent.click(screen.getByLabelText('Ta bort'));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect((onChange.mock.calls[0][0] as PageAnnotations).items).toHaveLength(0);
   });
 });

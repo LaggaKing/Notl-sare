@@ -24,6 +24,8 @@ import {
   createAnnotationId,
   estimateTextMetrics,
   hitTestItem,
+  resolveAnnotationOpacity,
+  resolveOpacityValue,
   smoothStrokePoints,
   svgPathForPoints,
   translateAnnotationItem,
@@ -56,6 +58,8 @@ export interface AnnotationCanvasProps {
   onPinchPanStart?: (pointers: PinchPanPointer[]) => void;
   onPinchPanMove?: (pointers: PinchPanPointer[]) => void;
   onPinchPanEnd?: () => void;
+  multiTouchActiveRef?: { current: boolean };
+  registerMultiTouchAbort?: (listener: () => void) => () => void;
   className?: string;
 }
 
@@ -86,6 +90,9 @@ type DraftInteraction =
     }
   | {
       type: 'erase';
+      startClientX: number;
+      startClientY: number;
+      moved: boolean;
       erasedIds: Set<string>;
     }
   | {
@@ -95,6 +102,9 @@ type DraftInteraction =
       baseItem: AnnotationItem;
       moved: boolean;
       latestPreviewItem?: AnnotationItem;
+    }
+  | {
+      type: 'clear-selection';
     }
   | {
       type: 'resize-stamp';
@@ -162,6 +172,8 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
   onPinchPanStart,
   onPinchPanMove,
   onPinchPanEnd,
+  multiTouchActiveRef,
+  registerMultiTouchAbort,
   className,
 }) => {
   const t = getAnnotationTranslations(language);
@@ -252,6 +264,10 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
       isPinchingRef.current = false;
     }
   }, [active]);
+
+  useEffect(() => {
+    setSelectedItemId(null);
+  }, [toolState.tool]);
 
   useEffect(() => {
     const clearPointersOnBlur = () => {
@@ -386,13 +402,18 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
     const interaction = interactionRef.current;
     if (interaction && interaction.type === 'stroke') {
       const elapsed = performance.now() - interaction.startTime;
-      if (interaction.maxMovePx >= 8 && elapsed >= 60) {
+      if (interaction.maxMovePx >= 24 && elapsed >= 140) {
         const smoothed = smoothStrokePoints(interaction.item.points);
         commitPageChange(
           [...pageAnnotations.items, { ...interaction.item, points: smoothed }],
           interaction.item.layerId
         );
       }
+    } else if (
+      interaction &&
+      (interaction.type === 'move' || interaction.type === 'clear-selection')
+    ) {
+      setSelectedItemId(null);
     }
     interactionRef.current = null;
     setDraftItem(null);
@@ -400,10 +421,26 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
     setPendingErasedIds(new Set());
   }, [commitPageChange, pageAnnotations.items]);
 
+  useEffect(() => {
+    if (!registerMultiTouchAbort) return;
+    return registerMultiTouchAbort(() => {
+      if (activePointersRef.current.size > 0 || interactionRef.current !== null) {
+        gestureLockedRef.current = true;
+        abortOrCommitOnMultiTouch();
+      }
+    });
+  }, [registerMultiTouchAbort, abortOrCommitOnMultiTouch]);
+
   const handlePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (!active) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+      if (multiTouchActiveRef?.current) {
+        gestureLockedRef.current = true;
+        abortOrCommitOnMultiTouch();
+        return;
+      }
 
       activePointersRef.current.set(e.pointerId, {
         clientX: e.clientX,
@@ -448,7 +485,6 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
       switch (toolState.tool) {
         case 'highlighter':
         case 'pen': {
-          setSelectedItemId(null);
           const isHighlighter = toolState.tool === 'highlighter';
           const stroke: StrokeAnnotation = {
             kind: 'stroke',
@@ -466,7 +502,9 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
             width: isHighlighter
               ? HIGHLIGHTER_WIDTH_PRESETS[toolState.highlighterSize]
               : PEN_WIDTH_PRESETS[toolState.penSize],
-            opacity: isHighlighter ? 0.48 : 1,
+            opacity: isHighlighter
+              ? resolveOpacityValue(toolState.highlighterOpacity, 0.48)
+              : resolveOpacityValue(toolState.penOpacity, 1),
             multiply: isHighlighter,
           };
           interactionRef.current = {
@@ -477,11 +515,9 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
             maxMovePx: 0,
             item: stroke,
           };
-          setDraftItem(stroke);
           break;
         }
         case 'shape': {
-          setSelectedItemId(null);
           const shape: ShapeAnnotation = {
             kind: 'shape',
             id: createAnnotationId('shape'),
@@ -494,6 +530,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
               : {}),
             color: toolState.shapeColor,
             width: PEN_WIDTH_PRESETS[toolState.shapeSize],
+            opacity: resolveOpacityValue(toolState.shapeOpacity, 1),
           };
           interactionRef.current = {
             type: 'shape',
@@ -503,11 +540,9 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
             maxMovePx: 0,
             item: shape,
           };
-          setDraftItem(shape);
           break;
         }
         case 'stamp': {
-          setSelectedItemId(null);
           const stamp: StampAnnotation = {
             kind: 'stamp',
             id: createAnnotationId('stamp'),
@@ -516,6 +551,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
             position: norm,
             scale: STAMP_SCALE_PRESETS[toolState.stampSize],
             color: toolState.stampColor,
+            opacity: resolveOpacityValue(toolState.stampOpacity, 1),
           };
           interactionRef.current = {
             type: 'stamp',
@@ -525,19 +561,19 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
             maxMovePx: 0,
             item: stamp,
           };
-          setDraftItem(stamp);
           break;
         }
         case 'eraser': {
-          setSelectedItemId(null);
           const erasedIds = new Set<string>();
           const hit = findTopHitItem(norm);
           if (hit) {
             erasedIds.add(hit.id);
-            setPendingErasedIds(new Set(erasedIds));
           }
           interactionRef.current = {
             type: 'erase',
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            moved: false,
             erasedIds,
           };
           break;
@@ -545,7 +581,6 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
         case 'select': {
           const hit = findTopHitItem(norm);
           if (hit) {
-            setSelectedItemId(hit.id);
             interactionRef.current = {
               type: 'move',
               itemId: hit.id,
@@ -554,15 +589,15 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
               moved: false,
             };
           } else {
-            setSelectedItemId(null);
-            interactionRef.current = null;
+            interactionRef.current = {
+              type: 'clear-selection',
+            };
           }
           break;
         }
         case 'text': {
           const hitText = findTopHitItem(norm, 'text');
           if (hitText) {
-            setSelectedItemId(hitText.id);
             interactionRef.current = {
               type: 'move',
               itemId: hitText.id,
@@ -571,7 +606,6 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
               moved: false,
             };
           } else {
-            setSelectedItemId(null);
             interactionRef.current = {
               type: 'pending-text',
               startClientX: e.clientX,
@@ -586,6 +620,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
     },
     [
       active,
+      multiTouchActiveRef,
       showAllAnnotations,
       abortOrCommitOnMultiTouch,
       onPinchPanStart,
@@ -609,7 +644,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
         clientY: e.clientY,
       });
 
-      if (gestureLockedRef.current) {
+      if (gestureLockedRef.current || multiTouchActiveRef?.current) {
         if (activePointersRef.current.size >= 2) {
           onPinchPanMove?.(getPinchPanPointers());
         }
@@ -645,7 +680,10 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
               ],
             };
             interaction.item = nextItem;
-            setDraftItem(nextItem);
+          }
+          if (interaction.maxMovePx >= 3) {
+            setSelectedItemId(null);
+            setDraftItem(interaction.item);
           }
           break;
         }
@@ -671,7 +709,10 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
               : {}),
           };
           interaction.item = nextItem;
-          setDraftItem(nextItem);
+          if (interaction.maxMovePx >= 3) {
+            setSelectedItemId(null);
+            setDraftItem(nextItem);
+          }
           break;
         }
         case 'stamp': {
@@ -687,18 +728,31 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
             position: norm,
           };
           interaction.item = nextItem;
-          setDraftItem(nextItem);
+          if (interaction.maxMovePx >= 3) {
+            setSelectedItemId(null);
+            setDraftItem(nextItem);
+          }
           break;
         }
         case 'erase': {
+          const distPx = Math.hypot(
+            e.clientX - interaction.startClientX,
+            e.clientY - interaction.startClientY
+          );
+          if (distPx >= 3) {
+            interaction.moved = true;
+          }
           for (let i = visibleItems.length - 1; i >= 0; i--) {
             const candidate = visibleItems[i];
             if (interaction.erasedIds.has(candidate.id)) continue;
             if (!isItemEditable(candidate)) continue;
             if (hitTestItem(candidate, norm, 0.025, pageAspect)) {
               interaction.erasedIds.add(candidate.id);
-              setPendingErasedIds(new Set(interaction.erasedIds));
             }
+          }
+          if (interaction.moved && interaction.erasedIds.size > 0) {
+            setSelectedItemId(null);
+            setPendingErasedIds(new Set(interaction.erasedIds));
           }
           break;
         }
@@ -711,10 +765,13 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
           if (interaction.moved) {
             const movedItem = translateAnnotationItem(interaction.baseItem, dx, dy);
             interaction.latestPreviewItem = movedItem;
+            setSelectedItemId(interaction.itemId);
             setDraftMoveItem(movedItem);
           }
           break;
         }
+        case 'clear-selection':
+          break;
         case 'resize-stamp': {
           const currentDist = Math.hypot(
             norm.x - interaction.centerNorm.x,
@@ -748,6 +805,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
     },
     [
       active,
+      multiTouchActiveRef,
       onPinchPanMove,
       getPinchPanPointers,
       toNormalizedPoint,
@@ -771,10 +829,22 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
 
       if (!wasTracked) return;
 
-      if (gestureLockedRef.current) {
+      if (gestureLockedRef.current || multiTouchActiveRef?.current) {
         if (isPinchingRef.current && activePointersRef.current.size < 2) {
           isPinchingRef.current = false;
           onPinchPanEnd?.();
+        }
+        if (interactionRef.current) {
+          if (
+            interactionRef.current.type === 'move' ||
+            interactionRef.current.type === 'clear-selection'
+          ) {
+            setSelectedItemId(null);
+          }
+          interactionRef.current = null;
+          setDraftItem(null);
+          setDraftMoveItem(null);
+          setPendingErasedIds(new Set());
         }
         if (activePointersRef.current.size === 0) {
           gestureLockedRef.current = false;
@@ -787,7 +857,10 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
       interactionRef.current = null;
       if (!interaction) return;
 
-      if (e.type === 'pointercancel') {
+      if (e.type === 'pointercancel' || e.type === 'lostpointercapture') {
+        if (interaction.type === 'move' || interaction.type === 'clear-selection') {
+          setSelectedItemId(null);
+        }
         setDraftItem(null);
         setDraftMoveItem(null);
         setPendingErasedIds(new Set());
@@ -797,6 +870,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
       switch (interaction.type) {
         case 'stroke': {
           const smoothed = smoothStrokePoints(interaction.item.points);
+          setSelectedItemId(null);
           setDraftItem(null);
           commitPageChange(
             [...pageAnnotations.items, { ...interaction.item, points: smoothed }],
@@ -807,6 +881,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
         case 'shape': {
           const { start, end } = interaction.item;
           const span = Math.hypot(end.x - start.x, (end.y - start.y) * pageAspect);
+          setSelectedItemId(null);
           setDraftItem(null);
           if (span >= 0.008) {
             commitPageChange(
@@ -817,6 +892,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
           break;
         }
         case 'stamp': {
+          setSelectedItemId(null);
           setDraftItem(null);
           commitPageChange(
             [...pageAnnotations.items, interaction.item],
@@ -826,6 +902,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
         }
         case 'erase': {
           const erased = interaction.erasedIds;
+          setSelectedItemId(null);
           setPendingErasedIds(new Set());
           if (erased.size > 0) {
             commitPageChange(
@@ -837,6 +914,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
         case 'move': {
           const preview = interaction.latestPreviewItem;
           setDraftMoveItem(null);
+          setSelectedItemId(interaction.itemId);
           if (interaction.moved && preview && preview.id === interaction.itemId) {
             commitPageChange(
               pageAnnotations.items.map((item) =>
@@ -856,6 +934,10 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
           }
           break;
         }
+        case 'clear-selection': {
+          setSelectedItemId(null);
+          break;
+        }
         case 'resize-stamp': {
           const preview = interaction.latestPreviewItem;
           setDraftMoveItem(null);
@@ -869,6 +951,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
           break;
         }
         case 'pending-text': {
+          setSelectedItemId(null);
           if (!interaction.moved) {
             setTextEditor({
               itemId: null,
@@ -884,6 +967,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
       }
     },
     [
+      multiTouchActiveRef,
       onPinchPanEnd,
       commitPageChange,
       pageAnnotations.items,
@@ -964,6 +1048,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
         text: trimmed,
         fontSize: TEXT_SIZE_PRESETS[toolState.textSize],
         color: toolState.textColor,
+        opacity: resolveOpacityValue(toolState.textOpacity, 1),
         bgColor: '#fcfbf7',
       };
       commitPageChange([...pageAnnotations.items, newText], targetLayerId);
@@ -976,6 +1061,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
     resolveWritableLayerId,
     toolState.textSize,
     toolState.textColor,
+    toolState.textOpacity,
   ]);
 
   commitTextEditorRef.current = handleSaveTextEditor;
@@ -1032,8 +1118,12 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
 
   const selectedItem = useMemo(() => {
     if (!active || !selectedItemId) return null;
-    return visibleItems.find((item) => item.id === selectedItemId) ?? null;
-  }, [active, selectedItemId, visibleItems]);
+    if (toolState.tool !== 'select' && toolState.tool !== 'text') return null;
+    const found = visibleItems.find((item) => item.id === selectedItemId) ?? null;
+    if (!found) return null;
+    if (toolState.tool === 'text' && found.kind !== 'text') return null;
+    return found;
+  }, [active, selectedItemId, toolState.tool, visibleItems]);
 
   const selectedBounds = useMemo(() => {
     if (!selectedItem) return null;
@@ -1043,6 +1133,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
   const renderShape = (shape: ShapeAnnotation) => {
     const strokeW = shape.width * VB_WIDTH;
     const strokeColor = sanitizeAnnotationColor(shape.color);
+    const strokeOpacity = resolveAnnotationOpacity(shape);
     const x1 = shape.start.x * VB_WIDTH;
     const y1 = shape.start.y * vbHeight;
     const x2 = shape.end.x * VB_WIDTH;
@@ -1059,6 +1150,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
             y2={y2}
             stroke={strokeColor}
             strokeWidth={strokeW}
+            strokeOpacity={strokeOpacity}
             strokeLinecap="round"
           />
         );
@@ -1077,6 +1169,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
             fill="none"
             stroke={strokeColor}
             strokeWidth={strokeW}
+            strokeOpacity={strokeOpacity}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
@@ -1093,6 +1186,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
             fill="none"
             stroke={strokeColor}
             strokeWidth={strokeW}
+            strokeOpacity={strokeOpacity}
           />
         );
       }
@@ -1111,6 +1205,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
             fill="none"
             stroke={strokeColor}
             strokeWidth={strokeW}
+            strokeOpacity={strokeOpacity}
           />
         );
       }
@@ -1127,6 +1222,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
             fill="none"
             stroke={strokeColor}
             strokeWidth={strokeW}
+            strokeOpacity={strokeOpacity}
             strokeLinecap="round"
           />
         );
@@ -1142,11 +1238,13 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
     const cy = stamp.position.y * vbHeight;
     const rot = stamp.rotation ?? 0;
     const stampColor = sanitizeAnnotationColor(stamp.color);
+    const stampOpacity = resolveAnnotationOpacity(stamp);
 
     return (
       <g
         key={stamp.id}
         transform={`translate(${cx.toFixed(2)}, ${cy.toFixed(2)}) rotate(${rot}) scale(${scaleFactor.toFixed(4)})`}
+        opacity={stampOpacity}
         style={{ color: stampColor }}
       >
         {renderStampPrimitives(def.primitives)}
@@ -1167,12 +1265,13 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
     const lineHeightSvg = lineHeightNormY * vbHeight;
     const padX = fontSizeSvg * 0.25;
     const textColor = sanitizeAnnotationColor(item.color);
+    const textOpacity = resolveAnnotationOpacity(item);
     const bgColor = item.bgColor
       ? sanitizeAnnotationColor(item.bgColor, '#fcfbf7')
       : undefined;
 
     return (
-      <g key={item.id}>
+      <g key={item.id} opacity={textOpacity}>
         {bgColor && (
           <rect
             x={xSvg - padX}
@@ -1235,7 +1334,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
               fill="none"
               stroke={sanitizeAnnotationColor(stroke.color, '#f7c948')}
               strokeWidth={stroke.width * VB_WIDTH}
-              strokeOpacity={stroke.opacity}
+              strokeOpacity={resolveAnnotationOpacity(stroke)}
               strokeLinecap="round"
               strokeLinejoin="round"
             />
@@ -1261,7 +1360,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
                     fill="none"
                     stroke={sanitizeAnnotationColor(item.color)}
                     strokeWidth={item.width * VB_WIDTH}
-                    strokeOpacity={item.opacity}
+                    strokeOpacity={resolveAnnotationOpacity(item)}
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />

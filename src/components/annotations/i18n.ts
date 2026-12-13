@@ -16,6 +16,9 @@ export interface AnnotationTranslations {
   tools: Record<AnnotationTool, string>;
   shapes: Record<ShapeType, string>;
   sizes: Record<StrokeSizePreset, string>;
+  opacity: {
+    label: string;
+  };
   highlighterColors: {
     amber: string;
     sky: string;
@@ -106,6 +109,9 @@ const SV_TRANSLATIONS: AnnotationTranslations = {
     s: 'S',
     m: 'M',
     l: 'L',
+  },
+  opacity: {
+    label: 'Transparens',
   },
   highlighterColors: {
     amber: 'Guld (Stämma)',
@@ -244,6 +250,9 @@ const EN_TRANSLATIONS: AnnotationTranslations = {
     s: 'S',
     m: 'M',
     l: 'L',
+  },
+  opacity: {
+    label: 'Opacity',
   },
   highlighterColors: {
     amber: 'Amber (Voice)',

@@ -265,6 +265,33 @@ pub struct SetlistItem {
     pub position: i32,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderSyncMode {
+    Single,
+    Subfolder,
+    Direct,
+}
+
+impl FolderSyncMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::Subfolder => "subfolder",
+            Self::Direct => "direct",
+        }
+    }
+
+    pub fn from_str_opt(s: &str) -> Option<Self> {
+        match s.trim() {
+            "single" => Some(Self::Single),
+            "subfolder" => Some(Self::Subfolder),
+            "direct" => Some(Self::Direct),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Setlist {
@@ -272,6 +299,12 @@ pub struct Setlist {
     pub name: String,
     pub created_at: String,
     pub items: Vec<SetlistItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_folder_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_sync_mode: Option<FolderSyncMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_synced_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -354,7 +387,8 @@ pub struct StrokeAnnotation {
     pub points: Vec<StrokePoint>,
     pub color: String,
     pub width: f64,
-    pub opacity: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub multiply: Option<bool>,
 }
@@ -371,6 +405,8 @@ pub struct ShapeAnnotation {
     pub control: Option<NormalizedPoint>,
     pub color: String,
     pub width: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -384,6 +420,8 @@ pub struct StampAnnotation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotation: Option<f64>,
     pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -397,6 +435,8 @@ pub struct TextAnnotation {
     pub color: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bg_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -480,6 +520,89 @@ pub enum VoiceProfile {
     Bass,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ReadingMode {
+    Page,
+    Vertical,
+    Horizontal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AnnotationToolbarDock {
+    Top,
+    Bottom,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AnnotationTool {
+    Select,
+    Highlighter,
+    Pen,
+    Eraser,
+    Shape,
+    Stamp,
+    Text,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum StrokeSizePreset {
+    S,
+    M,
+    L,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AnnotationToolState {
+    pub tool: AnnotationTool,
+    pub highlighter_color: String,
+    pub highlighter_size: StrokeSizePreset,
+    pub highlighter_opacity: f64,
+    pub pen_color: String,
+    pub pen_size: StrokeSizePreset,
+    pub pen_opacity: f64,
+    pub shape_type: ShapeType,
+    pub shape_color: String,
+    pub shape_size: StrokeSizePreset,
+    pub shape_opacity: f64,
+    pub stamp_type: StampType,
+    pub stamp_color: String,
+    pub stamp_size: StrokeSizePreset,
+    pub stamp_opacity: f64,
+    pub text_color: String,
+    pub text_size: StrokeSizePreset,
+    pub text_opacity: f64,
+}
+
+impl Default for AnnotationToolState {
+    fn default() -> Self {
+        Self {
+            tool: AnnotationTool::Highlighter,
+            highlighter_color: "#f7c948".to_string(),
+            highlighter_size: StrokeSizePreset::M,
+            highlighter_opacity: 0.48,
+            pen_color: "#d64545".to_string(),
+            pen_size: StrokeSizePreset::M,
+            pen_opacity: 1.0,
+            shape_type: ShapeType::Slur,
+            shape_color: "#d64545".to_string(),
+            shape_size: StrokeSizePreset::M,
+            shape_opacity: 1.0,
+            stamp_type: StampType::Breath,
+            stamp_color: "#d64545".to_string(),
+            stamp_size: StrokeSizePreset::M,
+            stamp_opacity: 1.0,
+            text_color: "#141416".to_string(),
+            text_size: StrokeSizePreset::M,
+            text_opacity: 1.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -494,6 +617,10 @@ pub struct AppSettings {
     pub auto_crop_default: bool,
     pub default_voice_profile: VoiceProfile,
     pub wake_lock_enabled: bool,
+    pub reading_mode: ReadingMode,
+    pub two_finger_gestures_enabled: bool,
+    pub annotation_toolbar_dock: AnnotationToolbarDock,
+    pub annotation_tool_state: AnnotationToolState,
 }
 
 impl Default for AppSettings {
@@ -510,6 +637,10 @@ impl Default for AppSettings {
             auto_crop_default: true,
             default_voice_profile: VoiceProfile::Bass,
             wake_lock_enabled: true,
+            reading_mode: ReadingMode::Page,
+            two_finger_gestures_enabled: true,
+            annotation_toolbar_dock: AnnotationToolbarDock::Top,
+            annotation_tool_state: AnnotationToolState::default(),
         }
     }
 }
@@ -628,7 +759,10 @@ impl Db {
                 CREATE TABLE IF NOT EXISTS setlists (
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    source_folder_path TEXT,
+                    folder_sync_mode TEXT,
+                    last_synced_at TEXT
                 );
 
                 CREATE TABLE IF NOT EXISTS setlist_items (
@@ -647,6 +781,34 @@ impl Db {
                 ",
             )
             .map_err(|e| format!("Failed to initialize SQLite schema: {e}"))?;
+
+        self.migrate_setlists_folder_columns()?;
+
+        Ok(())
+    }
+
+    fn migrate_setlists_folder_columns(&self) -> Result<(), String> {
+        let mut stmt = self
+            .conn
+            .prepare("PRAGMA table_info(setlists)")
+            .map_err(|e| format!("Failed to inspect setlists schema: {e}"))?;
+
+        let existing_cols: HashSet<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| format!("Failed to read setlists schema columns: {e}"))?
+            .collect::<Result<HashSet<String>, _>>()
+            .map_err(|e| format!("Failed to collect setlists schema columns: {e}"))?;
+
+        for col in ["source_folder_path", "folder_sync_mode", "last_synced_at"] {
+            if !existing_cols.contains(col) {
+                self.conn
+                    .execute(
+                        &format!("ALTER TABLE setlists ADD COLUMN {col} TEXT"),
+                        [],
+                    )
+                    .map_err(|e| format!("Failed to migrate setlists.{col}: {e}"))?;
+            }
+        }
 
         Ok(())
     }
@@ -1212,7 +1374,10 @@ impl Db {
     pub fn list_setlists(&self) -> Result<Vec<Setlist>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, name, created_at FROM setlists ORDER BY created_at ASC, id ASC")
+            .prepare(
+                "SELECT id, name, created_at, source_folder_path, folder_sync_mode, last_synced_at
+                 FROM setlists ORDER BY created_at ASC, id ASC",
+            )
             .map_err(|e| format!("Failed to prepare list_setlists query: {e}"))?;
 
         let rows = stmt
@@ -1221,20 +1386,29 @@ impl Db {
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
                 ))
             })
             .map_err(|e| format!("Failed to query setlists: {e}"))?;
 
         let mut setlists = Vec::new();
         for item in rows {
-            let (id, name, created_at) =
+            let (id, name, created_at, source_folder_path, folder_sync_mode_raw, last_synced_at) =
                 item.map_err(|e| format!("Failed to read setlist row: {e}"))?;
             let items = self.list_setlist_items(&id)?;
+            let folder_sync_mode = folder_sync_mode_raw
+                .as_deref()
+                .and_then(FolderSyncMode::from_str_opt);
             setlists.push(Setlist {
                 id,
                 name,
                 created_at,
                 items,
+                source_folder_path,
+                folder_sync_mode,
+                last_synced_at,
             });
         }
         Ok(setlists)
@@ -1265,17 +1439,21 @@ impl Db {
         Ok(items)
     }
 
-    fn get_setlist(&self, setlist_id: &str) -> Result<Option<Setlist>, String> {
+    pub fn get_setlist(&self, setlist_id: &str) -> Result<Option<Setlist>, String> {
         let row = self
             .conn
             .query_row(
-                "SELECT id, name, created_at FROM setlists WHERE id = ?1",
+                "SELECT id, name, created_at, source_folder_path, folder_sync_mode, last_synced_at
+                 FROM setlists WHERE id = ?1",
                 params![setlist_id],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
                     ))
                 },
             )
@@ -1283,13 +1461,19 @@ impl Db {
             .map_err(|e| format!("Failed to fetch setlist: {e}"))?;
 
         match row {
-            Some((id, name, created_at)) => {
+            Some((id, name, created_at, source_folder_path, folder_sync_mode_raw, last_synced_at)) => {
                 let items = self.list_setlist_items(&id)?;
+                let folder_sync_mode = folder_sync_mode_raw
+                    .as_deref()
+                    .and_then(FolderSyncMode::from_str_opt);
                 Ok(Some(Setlist {
                     id,
                     name,
                     created_at,
                     items,
+                    source_folder_path,
+                    folder_sync_mode,
+                    last_synced_at,
                 }))
             }
             None => Ok(None),
@@ -1297,23 +1481,121 @@ impl Db {
     }
 
     pub fn create_setlist(&self, name: &str) -> Result<Setlist, String> {
+        self.create_setlist_with_folder(name, None, None, None)
+    }
+
+    pub fn create_setlist_with_folder(
+        &self,
+        name: &str,
+        source_folder_path: Option<&str>,
+        folder_sync_mode: Option<FolderSyncMode>,
+        last_synced_at: Option<&str>,
+    ) -> Result<Setlist, String> {
         let clean = name.trim().to_string();
         if clean.is_empty() {
             return Err("Setlist name cannot be empty".to_string());
         }
+        let clean_folder = source_folder_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let clean_synced = last_synced_at
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
         let setlist = Setlist {
             id: new_id(&clean),
             name: clean,
             created_at: now_iso(),
             items: Vec::new(),
+            source_folder_path: clean_folder,
+            folder_sync_mode,
+            last_synced_at: clean_synced,
         };
         self.conn
             .execute(
-                "INSERT INTO setlists (id, name, created_at) VALUES (?1, ?2, ?3)",
-                params![setlist.id, setlist.name, setlist.created_at],
+                "INSERT INTO setlists (id, name, created_at, source_folder_path, folder_sync_mode, last_synced_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    setlist.id,
+                    setlist.name,
+                    setlist.created_at,
+                    setlist.source_folder_path,
+                    setlist.folder_sync_mode.map(|m| m.as_str()),
+                    setlist.last_synced_at,
+                ],
             )
             .map_err(|e| format!("Failed to create setlist: {e}"))?;
         Ok(setlist)
+    }
+
+    pub fn set_setlist_sync_timestamp(
+        &self,
+        setlist_id: &str,
+        last_synced_at: &str,
+    ) -> Result<Setlist, String> {
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE setlists SET last_synced_at = ?1 WHERE id = ?2",
+                params![last_synced_at, setlist_id],
+            )
+            .map_err(|e| format!("Failed to update setlist sync timestamp: {e}"))?;
+        if updated == 0 {
+            return Err(format!("Setlist not found: {setlist_id}"));
+        }
+        self.get_setlist(setlist_id)?
+            .ok_or_else(|| format!("Setlist not found: {setlist_id}"))
+    }
+
+    pub fn append_new_setlist_items_and_timestamp(
+        &self,
+        setlist_id: &str,
+        candidate_score_ids: &[String],
+        last_synced_at: &str,
+    ) -> Result<Setlist, String> {
+        let current = self
+            .get_setlist(setlist_id)?
+            .ok_or_else(|| format!("Setlist not found: {setlist_id}"))?;
+
+        let mut existing_ids: HashSet<String> =
+            current.items.iter().map(|i| i.score_id.clone()).collect();
+        let mut next_pos = current
+            .items
+            .iter()
+            .map(|i| i.position)
+            .max()
+            .unwrap_or(-1)
+            + 1;
+
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("Failed to start transaction: {e}"))?;
+
+        for score_id in candidate_score_ids {
+            if existing_ids.insert(score_id.clone()) {
+                tx.execute(
+                    "INSERT INTO setlist_items (setlist_id, score_id, position) VALUES (?1, ?2, ?3)",
+                    params![setlist_id, score_id, next_pos],
+                )
+                .map_err(|e| format!("Failed to append synced setlist item: {e}"))?;
+                next_pos += 1;
+            }
+        }
+
+        tx.execute(
+            "UPDATE setlists SET last_synced_at = ?1 WHERE id = ?2",
+            params![last_synced_at, setlist_id],
+        )
+        .map_err(|e| format!("Failed to update setlist sync timestamp: {e}"))?;
+
+        tx.commit()
+            .map_err(|e| format!("Failed to commit synced setlist items: {e}"))?;
+
+        self.get_setlist(setlist_id)?
+            .ok_or_else(|| format!("Setlist not found: {setlist_id}"))
     }
 
     pub fn rename_setlist(&self, setlist_id: &str, name: &str) -> Result<Setlist, String> {
@@ -1477,7 +1759,7 @@ impl Db {
 
     pub fn save_page_annotations(
         &self,
-        annotations: PageAnnotations,
+        mut annotations: PageAnnotations,
     ) -> Result<PageAnnotations, String> {
         let layers = if annotations.layers.is_empty() {
             PageAnnotations::empty_default(&annotations.score_id, annotations.page_num).layers
@@ -1485,6 +1767,7 @@ impl Db {
             annotations.layers
         };
         validate_annotation_payload(&layers, &annotations.items)?;
+        canonicalize_annotation_items(&mut annotations.items);
         let payload = StoredPageAnnotationPayload {
             layers: layers.clone(),
             items: annotations.items.clone(),
@@ -1541,17 +1824,15 @@ impl Db {
 
         match row {
             Some(json) => {
-                let mut settings: AppSettings = serde_json::from_str(&json)
-                    .map_err(|e| format!("Failed to parse settings JSON: {e}"))?;
-                settings.reference_pitch_hz = clamp_reference_pitch(settings.reference_pitch_hz);
-                Ok(settings)
+                let settings = parse_settings_json_tolerant(&json)?;
+                Ok(sanitize_settings(settings))
             }
             None => Ok(AppSettings::default()),
         }
     }
 
-    pub fn save_settings(&self, mut settings: AppSettings) -> Result<AppSettings, String> {
-        settings.reference_pitch_hz = clamp_reference_pitch(settings.reference_pitch_hz);
+    pub fn save_settings(&self, settings: AppSettings) -> Result<AppSettings, String> {
+        let settings = sanitize_settings(settings);
         let value_json = serde_json::to_string(&settings)
             .map_err(|e| format!("Failed to serialize settings: {e}"))?;
 
@@ -1612,6 +1893,30 @@ fn validate_point(pt: &NormalizedPoint) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_optional_opacity(opacity: Option<f64>, label: &str) -> Result<(), String> {
+    if let Some(op) = opacity {
+        if !op.is_finite() || !(0.0..=1.0).contains(&op) {
+            return Err(format!("Invalid {label} opacity"));
+        }
+    }
+    Ok(())
+}
+
+fn canonicalize_optional_opacity(opacity: Option<f64>) -> Option<f64> {
+    opacity.map(|op| if op == 0.0 { 0.0 } else { op })
+}
+
+fn canonicalize_annotation_items(items: &mut [AnnotationItem]) {
+    for item in items {
+        match item {
+            AnnotationItem::Stroke(s) => s.opacity = canonicalize_optional_opacity(s.opacity),
+            AnnotationItem::Shape(s) => s.opacity = canonicalize_optional_opacity(s.opacity),
+            AnnotationItem::Stamp(s) => s.opacity = canonicalize_optional_opacity(s.opacity),
+            AnnotationItem::Text(s) => s.opacity = canonicalize_optional_opacity(s.opacity),
+        }
+    }
+}
+
 fn validate_annotation_payload(
     layers: &[AnnotationLayer],
     items: &[AnnotationItem],
@@ -1643,13 +1948,10 @@ fn validate_annotation_payload(
                 if !is_valid_css_color(&stroke.color) {
                     return Err("Invalid stroke color".to_string());
                 }
-                if !stroke.width.is_finite()
-                    || !(0.0..=1.0).contains(&stroke.width)
-                    || !stroke.opacity.is_finite()
-                    || !(0.0..=1.0).contains(&stroke.opacity)
-                {
-                    return Err("Invalid stroke width or opacity".to_string());
+                if !stroke.width.is_finite() || stroke.width <= 0.0 || stroke.width > 1.0 {
+                    return Err("Invalid stroke width".to_string());
                 }
+                validate_optional_opacity(stroke.opacity, "stroke")?;
                 for pt in &stroke.points {
                     if !pt.x.is_finite()
                         || !pt.y.is_finite()
@@ -1666,9 +1968,10 @@ fn validate_annotation_payload(
                 if !is_valid_css_color(&shape.color) {
                     return Err("Invalid shape color".to_string());
                 }
-                if !shape.width.is_finite() || !(0.0..=1.0).contains(&shape.width) {
+                if !shape.width.is_finite() || shape.width <= 0.0 || shape.width > 1.0 {
                     return Err("Invalid shape width".to_string());
                 }
+                validate_optional_opacity(shape.opacity, "shape")?;
                 validate_point(&shape.start)?;
                 validate_point(&shape.end)?;
                 if let Some(ctrl) = &shape.control {
@@ -1689,6 +1992,7 @@ fn validate_annotation_payload(
                 if stamp.rotation.map(|r| !r.is_finite()).unwrap_or(false) {
                     return Err("Invalid stamp rotation".to_string());
                 }
+                validate_optional_opacity(stamp.opacity, "stamp")?;
             }
             AnnotationItem::Text(text) => {
                 if text.id.trim().is_empty() || text.id.len() > 128 {
@@ -1712,6 +2016,7 @@ fn validate_annotation_payload(
                 {
                     return Err("Invalid text font size".to_string());
                 }
+                validate_optional_opacity(text.opacity, "text")?;
             }
         }
     }
@@ -1725,6 +2030,139 @@ fn clamp_reference_pitch(hz: f64) -> f64 {
     } else {
         440.0
     }
+}
+
+fn clamp_tool_opacity(opacity: f64, fallback: f64) -> f64 {
+    if opacity.is_finite() {
+        opacity.clamp(0.1, 1.0)
+    } else {
+        fallback
+    }
+}
+
+fn sanitize_tool_color(color: String, fallback: &str) -> String {
+    let trimmed = color.trim();
+    if is_valid_css_color(trimmed) {
+        trimmed.to_string()
+    } else {
+        fallback.to_string()
+    }
+}
+
+fn sanitize_settings(mut settings: AppSettings) -> AppSettings {
+    settings.reference_pitch_hz = clamp_reference_pitch(settings.reference_pitch_hz);
+    let defaults = AnnotationToolState::default();
+    let ts = &mut settings.annotation_tool_state;
+    ts.highlighter_color = sanitize_tool_color(
+        std::mem::take(&mut ts.highlighter_color),
+        &defaults.highlighter_color,
+    );
+    ts.highlighter_opacity =
+        clamp_tool_opacity(ts.highlighter_opacity, defaults.highlighter_opacity);
+    ts.pen_color = sanitize_tool_color(std::mem::take(&mut ts.pen_color), &defaults.pen_color);
+    ts.pen_opacity = clamp_tool_opacity(ts.pen_opacity, defaults.pen_opacity);
+    ts.shape_color =
+        sanitize_tool_color(std::mem::take(&mut ts.shape_color), &defaults.shape_color);
+    ts.shape_opacity = clamp_tool_opacity(ts.shape_opacity, defaults.shape_opacity);
+    ts.stamp_color =
+        sanitize_tool_color(std::mem::take(&mut ts.stamp_color), &defaults.stamp_color);
+    ts.stamp_opacity = clamp_tool_opacity(ts.stamp_opacity, defaults.stamp_opacity);
+    ts.text_color =
+        sanitize_tool_color(std::mem::take(&mut ts.text_color), &defaults.text_color);
+    ts.text_opacity = clamp_tool_opacity(ts.text_opacity, defaults.text_opacity);
+    settings
+}
+
+fn deserialize_field<T: serde::de::DeserializeOwned>(
+    map: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    default: T,
+) -> T {
+    match map.get(key) {
+        Some(val) if !val.is_null() => serde_json::from_value::<T>(val.clone()).unwrap_or(default),
+        _ => default,
+    }
+}
+
+fn parse_annotation_tool_state_tolerant(val: &serde_json::Value) -> AnnotationToolState {
+    let defaults = AnnotationToolState::default();
+    let Some(map) = val.as_object() else {
+        return defaults;
+    };
+    AnnotationToolState {
+        tool: deserialize_field(map, "tool", defaults.tool),
+        highlighter_color: deserialize_field(map, "highlighterColor", defaults.highlighter_color),
+        highlighter_size: deserialize_field(map, "highlighterSize", defaults.highlighter_size),
+        highlighter_opacity: deserialize_field(
+            map,
+            "highlighterOpacity",
+            defaults.highlighter_opacity,
+        ),
+        pen_color: deserialize_field(map, "penColor", defaults.pen_color),
+        pen_size: deserialize_field(map, "penSize", defaults.pen_size),
+        pen_opacity: deserialize_field(map, "penOpacity", defaults.pen_opacity),
+        shape_type: deserialize_field(map, "shapeType", defaults.shape_type),
+        shape_color: deserialize_field(map, "shapeColor", defaults.shape_color),
+        shape_size: deserialize_field(map, "shapeSize", defaults.shape_size),
+        shape_opacity: deserialize_field(map, "shapeOpacity", defaults.shape_opacity),
+        stamp_type: deserialize_field(map, "stampType", defaults.stamp_type),
+        stamp_color: deserialize_field(map, "stampColor", defaults.stamp_color),
+        stamp_size: deserialize_field(map, "stampSize", defaults.stamp_size),
+        stamp_opacity: deserialize_field(map, "stampOpacity", defaults.stamp_opacity),
+        text_color: deserialize_field(map, "textColor", defaults.text_color),
+        text_size: deserialize_field(map, "textSize", defaults.text_size),
+        text_opacity: deserialize_field(map, "textOpacity", defaults.text_opacity),
+    }
+}
+
+fn parse_settings_json_tolerant(json: &str) -> Result<AppSettings, String> {
+    let val: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("Failed to parse settings JSON: {e}"))?;
+    let defaults = AppSettings::default();
+    let Some(map) = val.as_object() else {
+        return Ok(defaults);
+    };
+    let annotation_tool_state = match map.get("annotationToolState") {
+        Some(ts_val) => parse_annotation_tool_state_tolerant(ts_val),
+        None => defaults.annotation_tool_state,
+    };
+    Ok(AppSettings {
+        language: deserialize_field(map, "language", defaults.language),
+        note_naming: deserialize_field(map, "noteNaming", defaults.note_naming),
+        theme: deserialize_field(map, "theme", defaults.theme),
+        paper_tint: deserialize_field(map, "paperTint", defaults.paper_tint),
+        reference_pitch_hz: deserialize_field(
+            map,
+            "referencePitchHz",
+            defaults.reference_pitch_hz,
+        ),
+        swipe_enabled: deserialize_field(map, "swipeEnabled", defaults.swipe_enabled),
+        tap_zones_enabled: deserialize_field(map, "tapZonesEnabled", defaults.tap_zones_enabled),
+        half_page_mode_default: deserialize_field(
+            map,
+            "halfPageModeDefault",
+            defaults.half_page_mode_default,
+        ),
+        auto_crop_default: deserialize_field(map, "autoCropDefault", defaults.auto_crop_default),
+        default_voice_profile: deserialize_field(
+            map,
+            "defaultVoiceProfile",
+            defaults.default_voice_profile,
+        ),
+        wake_lock_enabled: deserialize_field(map, "wakeLockEnabled", defaults.wake_lock_enabled),
+        reading_mode: deserialize_field(map, "readingMode", defaults.reading_mode),
+        two_finger_gestures_enabled: deserialize_field(
+            map,
+            "twoFingerGesturesEnabled",
+            defaults.two_finger_gestures_enabled,
+        ),
+        annotation_toolbar_dock: deserialize_field(
+            map,
+            "annotationToolbarDock",
+            defaults.annotation_toolbar_dock,
+        ),
+        annotation_tool_state,
+    })
 }
 
 fn row_to_score(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScoreRecord> {
@@ -1946,7 +2384,7 @@ mod tests {
                     ],
                     color: "#f7c948".into(),
                     width: 0.02,
-                    opacity: 0.45,
+                    opacity: Some(0.45),
                     multiply: Some(true),
                 }),
                 AnnotationItem::Shape(ShapeAnnotation {
@@ -1958,6 +2396,7 @@ mod tests {
                     control: Some(NormalizedPoint { x: 0.35, y: 0.32 }),
                     color: "#141416".into(),
                     width: 0.004,
+                    opacity: Some(0.85),
                 }),
                 AnnotationItem::Stamp(StampAnnotation {
                     id: "sm1".into(),
@@ -1967,6 +2406,7 @@ mod tests {
                     scale: 1.2,
                     rotation: Some(0.0),
                     color: "#d64545".into(),
+                    opacity: None,
                 }),
                 AnnotationItem::Text(TextAnnotation {
                     id: "tx1".into(),
@@ -1976,6 +2416,7 @@ mod tests {
                     font_size: 0.025,
                     color: "#d64545".into(),
                     bg_color: Some("#ffffff".into()),
+                    opacity: Some(0.9),
                 }),
             ],
             updated_at: String::new(),
@@ -2124,6 +2565,7 @@ mod tests {
                 scale: 1.0,
                 rotation: None,
                 color: "url(javascript:alert(1))".into(),
+                opacity: None,
             })],
             updated_at: String::new(),
         };
@@ -2144,7 +2586,7 @@ mod tests {
                 }],
                 color: "rgba(20, 20, 22, 0.8)".into(),
                 width: 0.01,
-                opacity: 1.0,
+                opacity: Some(1.0),
                 multiply: None,
             })],
             updated_at: String::new(),
@@ -2164,9 +2606,503 @@ mod tests {
                 font_size: 0.03,
                 color: "rgb(20, 20, 22)".into(),
                 bg_color: Some("rgba(255, 255, 255, 0.9)".into()),
+                opacity: None,
             })],
             updated_at: String::new(),
         };
         assert!(db.save_page_annotations(valid).is_ok());
+    }
+
+    #[test]
+    fn settings_persist_reading_mode_gestures_dock_and_tool_state_with_legacy_compatibility() {
+        let db = Db::open_in_memory().unwrap();
+
+        // Defaults check
+        let defaults = db.get_settings().unwrap();
+        assert_eq!(defaults.reading_mode, ReadingMode::Page);
+        assert!(defaults.two_finger_gestures_enabled);
+        assert_eq!(defaults.annotation_toolbar_dock, AnnotationToolbarDock::Top);
+        assert_eq!(defaults.annotation_tool_state.tool, AnnotationTool::Highlighter);
+        assert_eq!(defaults.annotation_tool_state.highlighter_color, "#f7c948");
+        assert!((defaults.annotation_tool_state.highlighter_opacity - 0.48).abs() < 1e-9);
+        assert_eq!(defaults.annotation_tool_state.pen_opacity, 1.0);
+        assert_eq!(defaults.annotation_tool_state.shape_type, ShapeType::Slur);
+        assert_eq!(defaults.annotation_tool_state.stamp_type, StampType::Breath);
+
+        // Legacy settings JSON missing new fields deserializes cleanly with defaults
+        db.conn
+            .execute(
+                "INSERT INTO settings (key, value_json) VALUES ('app_settings', ?1)",
+                params![r#"{"language":"en","referencePitchHz":442,"wakeLockEnabled":false}"#],
+            )
+            .unwrap();
+        let legacy_loaded = db.get_settings().unwrap();
+        assert_eq!(legacy_loaded.language, AppLanguage::En);
+        assert_eq!(legacy_loaded.reference_pitch_hz, 442.0);
+        assert!(!legacy_loaded.wake_lock_enabled);
+        assert_eq!(legacy_loaded.reading_mode, ReadingMode::Page);
+        assert!(legacy_loaded.two_finger_gestures_enabled);
+        assert_eq!(legacy_loaded.annotation_toolbar_dock, AnnotationToolbarDock::Top);
+        assert!((legacy_loaded.annotation_tool_state.highlighter_opacity - 0.48).abs() < 1e-9);
+
+        // Partial annotationToolState JSON preserves nested defaults
+        db.conn
+            .execute(
+                "INSERT INTO settings (key, value_json) VALUES ('app_settings', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                params![r#"{"readingMode":"horizontal","annotationToolState":{"tool":"pen","penOpacity":0.02}}"#],
+            )
+            .unwrap();
+        let partial_loaded = db.get_settings().unwrap();
+        assert_eq!(partial_loaded.reading_mode, ReadingMode::Horizontal);
+        assert_eq!(partial_loaded.annotation_tool_state.tool, AnnotationTool::Pen);
+        assert_eq!(partial_loaded.annotation_tool_state.pen_opacity, 0.1);
+        assert!((partial_loaded.annotation_tool_state.highlighter_opacity - 0.48).abs() < 1e-9);
+        assert_eq!(partial_loaded.annotation_tool_state.shape_type, ShapeType::Slur);
+
+        // Save full custom settings + clamp out-of-range/NaN opacities and invalid colors
+        let custom = AppSettings {
+            reading_mode: ReadingMode::Vertical,
+            two_finger_gestures_enabled: false,
+            annotation_toolbar_dock: AnnotationToolbarDock::Bottom,
+            annotation_tool_state: AnnotationToolState {
+                tool: AnnotationTool::Stamp,
+                highlighter_opacity: 0.05, // clamps to 0.1
+                pen_opacity: 1.8,          // clamps to 1.0
+                shape_opacity: f64::NAN,   // falls back to 1.0
+                stamp_type: StampType::Fermata,
+                stamp_opacity: 0.72,
+                text_color: "javascript:bad".into(), // falls back to #141416
+                text_opacity: 0.65,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let saved = db.save_settings(custom).unwrap();
+        assert_eq!(saved.reading_mode, ReadingMode::Vertical);
+        assert!(!saved.two_finger_gestures_enabled);
+        assert_eq!(saved.annotation_toolbar_dock, AnnotationToolbarDock::Bottom);
+        assert_eq!(saved.annotation_tool_state.tool, AnnotationTool::Stamp);
+        assert_eq!(saved.annotation_tool_state.highlighter_opacity, 0.1);
+        assert_eq!(saved.annotation_tool_state.pen_opacity, 1.0);
+        assert_eq!(saved.annotation_tool_state.shape_opacity, 1.0);
+        assert_eq!(saved.annotation_tool_state.stamp_type, StampType::Fermata);
+        assert_eq!(saved.annotation_tool_state.stamp_opacity, 0.72);
+        assert_eq!(saved.annotation_tool_state.text_color, "#141416");
+        assert_eq!(saved.annotation_tool_state.text_opacity, 0.65);
+
+        let reloaded = db.get_settings().unwrap();
+        assert_eq!(reloaded, saved);
+    }
+
+    #[test]
+    fn annotations_support_optional_opacity_and_legacy_json_without_opacity() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_score(&sample_score("s1", "C:/a.pdf", "sha1", "A"))
+            .unwrap();
+
+        // Legacy annotation JSON lacking `opacity` on stroke/shape/stamp/text (or explicit null)
+        let legacy_json = serde_json::json!({
+            "layers": [{ "id": "default", "name": "Anteckningar", "visible": true }],
+            "items": [
+                {
+                    "kind": "stroke",
+                    "id": "st-legacy",
+                    "layerId": "default",
+                    "tool": "highlighter",
+                    "points": [{ "x": 0.1, "y": 0.2 }, { "x": 0.3, "y": 0.2 }],
+                    "color": "#f7c948",
+                    "width": 0.02
+                },
+                {
+                    "kind": "shape",
+                    "id": "sh-legacy",
+                    "layerId": "default",
+                    "shapeType": "line",
+                    "start": { "x": 0.2, "y": 0.3 },
+                    "end": { "x": 0.6, "y": 0.3 },
+                    "color": "#d64545",
+                    "width": 0.004,
+                    "opacity": null
+                },
+                {
+                    "kind": "stamp",
+                    "id": "sm-legacy",
+                    "layerId": "default",
+                    "stampType": "breath",
+                    "position": { "x": 0.4, "y": 0.5 },
+                    "scale": 1.0,
+                    "color": "#d64545"
+                },
+                {
+                    "kind": "text",
+                    "id": "tx-legacy",
+                    "layerId": "default",
+                    "position": { "x": 0.5, "y": 0.6 },
+                    "text": "p",
+                    "fontSize": 0.02,
+                    "color": "#141416"
+                }
+            ]
+        });
+
+        db.conn
+            .execute(
+                "INSERT INTO annotations (score_id, page_num, data_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params!["s1", 1, legacy_json.to_string(), "2026-11-27T10:00:00Z"],
+            )
+            .unwrap();
+
+        let loaded = db.get_page_annotations("s1", 1).unwrap();
+        assert_eq!(loaded.items.len(), 4);
+        assert!(matches!(&loaded.items[0], AnnotationItem::Stroke(s) if s.opacity.is_none()));
+        assert!(matches!(&loaded.items[1], AnnotationItem::Shape(s) if s.opacity.is_none()));
+        assert!(matches!(&loaded.items[2], AnnotationItem::Stamp(s) if s.opacity.is_none()));
+        assert!(matches!(&loaded.items[3], AnnotationItem::Text(s) if s.opacity.is_none()));
+
+        let score_pages = db.get_score_annotations("s1").unwrap();
+        assert_eq!(score_pages.len(), 1);
+
+        // Re-saving legacy annotations without opacity succeeds
+        db.save_page_annotations(loaded).unwrap();
+
+        // Reject invalid opacity values across all annotation types
+        let base_layers = db.get_page_annotations("s1", 1).unwrap().layers;
+        let invalid_items = vec![
+            AnnotationItem::Stroke(StrokeAnnotation {
+                id: "bad-st".into(),
+                layer_id: "default".into(),
+                tool: StrokeTool::Pen,
+                points: vec![StrokePoint { x: 0.1, y: 0.1, p: None }],
+                color: "#d64545".into(),
+                width: 0.01,
+                opacity: Some(-0.1),
+                multiply: None,
+            }),
+            AnnotationItem::Shape(ShapeAnnotation {
+                id: "bad-sh".into(),
+                layer_id: "default".into(),
+                shape_type: ShapeType::Line,
+                start: NormalizedPoint { x: 0.1, y: 0.1 },
+                end: NormalizedPoint { x: 0.2, y: 0.2 },
+                control: None,
+                color: "#d64545".into(),
+                width: 0.01,
+                opacity: Some(1.2),
+            }),
+            AnnotationItem::Stamp(StampAnnotation {
+                id: "bad-sm".into(),
+                layer_id: "default".into(),
+                stamp_type: StampType::Breath,
+                position: NormalizedPoint { x: 0.5, y: 0.5 },
+                scale: 1.0,
+                rotation: None,
+                color: "#d64545".into(),
+                opacity: Some(f64::NAN),
+            }),
+            AnnotationItem::Text(TextAnnotation {
+                id: "bad-tx".into(),
+                layer_id: "default".into(),
+                position: NormalizedPoint { x: 0.5, y: 0.5 },
+                text: "f".into(),
+                font_size: 0.02,
+                color: "#141416".into(),
+                bg_color: None,
+                opacity: Some(f64::INFINITY),
+            }),
+        ];
+
+        for item in invalid_items {
+            let err = db
+                .save_page_annotations(PageAnnotations {
+                    score_id: "s1".into(),
+                    page_num: 1,
+                    layers: base_layers.clone(),
+                    items: vec![item],
+                    updated_at: String::new(),
+                })
+                .unwrap_err();
+            assert!(err.contains("opacity"), "unexpected error: {err}");
+        }
+
+        // Reject zero widths on stroke and shape (matching TS & text fontSize > 0)
+        let zero_stroke = db
+            .save_page_annotations(PageAnnotations {
+                score_id: "s1".into(),
+                page_num: 1,
+                layers: base_layers.clone(),
+                items: vec![AnnotationItem::Stroke(StrokeAnnotation {
+                    id: "zero-st".into(),
+                    layer_id: "default".into(),
+                    tool: StrokeTool::Pen,
+                    points: vec![StrokePoint { x: 0.1, y: 0.1, p: None }],
+                    color: "#d64545".into(),
+                    width: 0.0,
+                    opacity: None,
+                    multiply: None,
+                })],
+                updated_at: String::new(),
+            })
+            .unwrap_err();
+        assert!(zero_stroke.contains("width"));
+
+        let zero_shape = db
+            .save_page_annotations(PageAnnotations {
+                score_id: "s1".into(),
+                page_num: 1,
+                layers: base_layers.clone(),
+                items: vec![AnnotationItem::Shape(ShapeAnnotation {
+                    id: "zero-sh".into(),
+                    layer_id: "default".into(),
+                    shape_type: ShapeType::Line,
+                    start: NormalizedPoint { x: 0.1, y: 0.1 },
+                    end: NormalizedPoint { x: 0.2, y: 0.2 },
+                    control: None,
+                    color: "#d64545".into(),
+                    width: 0.0,
+                    opacity: None,
+                })],
+                updated_at: String::new(),
+            })
+            .unwrap_err();
+        assert!(zero_shape.contains("width"));
+
+        // Canonicalize -0.0 opacity to +0.0 before persisting
+        let neg_zero_saved = db
+            .save_page_annotations(PageAnnotations {
+                score_id: "s1".into(),
+                page_num: 1,
+                layers: base_layers,
+                items: vec![AnnotationItem::Stroke(StrokeAnnotation {
+                    id: "neg-zero-st".into(),
+                    layer_id: "default".into(),
+                    tool: StrokeTool::Pen,
+                    points: vec![StrokePoint { x: 0.1, y: 0.1, p: None }],
+                    color: "#d64545".into(),
+                    width: 0.01,
+                    opacity: Some(-0.0),
+                    multiply: None,
+                })],
+                updated_at: String::new(),
+            })
+            .unwrap();
+        let saved_json = serde_json::to_string(&neg_zero_saved).unwrap();
+        assert!(!saved_json.contains("-0.0"), "unexpected -0.0 in {saved_json}");
+        assert!(matches!(
+            &neg_zero_saved.items[0],
+            AnnotationItem::Stroke(s) if s.opacity == Some(0.0) && !s.opacity.unwrap().is_sign_negative()
+        ));
+    }
+
+    #[test]
+    fn settings_recover_from_explicit_null_and_unknown_enum_variants() {
+        let db = Db::open_in_memory().unwrap();
+
+        // Explicit null on top-level enum and nested struct
+        db.conn
+            .execute(
+                "INSERT INTO settings (key, value_json) VALUES ('app_settings', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                params![r#"{"readingMode":null,"annotationToolState":null}"#],
+            )
+            .unwrap();
+        let recovered_nulls = db.get_settings().unwrap();
+        assert_eq!(recovered_nulls.reading_mode, ReadingMode::Page);
+        assert_eq!(
+            recovered_nulls.annotation_tool_state,
+            AnnotationToolState::default()
+        );
+
+        // Unknown enum variants & null subfields preserve valid sibling fields
+        db.conn
+            .execute(
+                "INSERT INTO settings (key, value_json) VALUES ('app_settings', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                params![
+                    r#"{"readingMode":"split","theme":"neon","annotationToolState":{"highlighterOpacity":null,"stampType":"finger1","tool":"pen","penOpacity":0.02}}"#
+                ],
+            )
+            .unwrap();
+        let recovered_mixed = db.get_settings().unwrap();
+        assert_eq!(recovered_mixed.reading_mode, ReadingMode::Page);
+        assert_eq!(recovered_mixed.theme, AppTheme::Dark);
+        assert_eq!(recovered_mixed.annotation_tool_state.tool, AnnotationTool::Pen);
+        assert_eq!(recovered_mixed.annotation_tool_state.pen_opacity, 0.1);
+        assert!(
+            (recovered_mixed.annotation_tool_state.highlighter_opacity - 0.48).abs() < 1e-9
+        );
+        assert_eq!(
+            recovered_mixed.annotation_tool_state.stamp_type,
+            StampType::Breath
+        );
+
+        // Wrong field types inside annotationToolState also fall back cleanly
+        db.conn
+            .execute(
+                "INSERT INTO settings (key, value_json) VALUES ('app_settings', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                params![
+                    r#"{"language":123,"annotationToolState":{"penColor":null,"shapeType":"triangle","textOpacity":"high","shapeOpacity":0.7}}"#
+                ],
+            )
+            .unwrap();
+        let recovered_types = db.get_settings().unwrap();
+        assert_eq!(recovered_types.language, AppLanguage::Sv);
+        assert_eq!(recovered_types.annotation_tool_state.pen_color, "#d64545");
+        assert_eq!(
+            recovered_types.annotation_tool_state.shape_type,
+            ShapeType::Slur
+        );
+        assert_eq!(recovered_types.annotation_tool_state.text_opacity, 1.0);
+        assert_eq!(recovered_types.annotation_tool_state.shape_opacity, 0.7);
+
+        // Corrupt JSON still returns Err
+        db.conn
+            .execute(
+                "INSERT INTO settings (key, value_json) VALUES ('app_settings', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                params!["{not valid json"],
+            )
+            .unwrap();
+        assert!(db.get_settings().is_err());
+    }
+
+    #[test]
+    fn migrates_legacy_setlists_table_and_preserves_manual_setlists() {
+        let db_path = std::env::temp_dir().join(format!("notl_sare_mig_{}.db", new_id("mig")));
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "
+                CREATE TABLE folders (
+                    id TEXT PRIMARY KEY,
+                    path TEXT UNIQUE NOT NULL,
+                    added_at TEXT NOT NULL
+                );
+                CREATE TABLE scores (
+                    id TEXT PRIMARY KEY,
+                    file_path TEXT UNIQUE NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    page_count INTEGER NOT NULL DEFAULT 0,
+                    last_page INTEGER NOT NULL DEFAULT 1,
+                    last_opened_at TEXT,
+                    favorite INTEGER NOT NULL DEFAULT 0,
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    crop_json TEXT,
+                    saved_bpm INTEGER,
+                    saved_time_signature TEXT,
+                    saved_pitch_json TEXT
+                );
+                CREATE TABLE annotations (
+                    score_id TEXT NOT NULL,
+                    page_num INTEGER NOT NULL,
+                    data_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (score_id, page_num)
+                );
+                CREATE TABLE bookmarks (
+                    id TEXT PRIMARY KEY,
+                    score_id TEXT NOT NULL,
+                    page_num INTEGER NOT NULL,
+                    label TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE setlists (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE setlist_items (
+                    setlist_id TEXT NOT NULL,
+                    score_id TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    PRIMARY KEY (setlist_id, position)
+                );
+                CREATE TABLE settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL
+                );
+                INSERT INTO scores (id, file_path, sha256, title, filename)
+                VALUES ('sc1', 'C:/Scores/legacy.pdf', 'sha-legacy', 'Legacy', 'legacy.pdf');
+                INSERT INTO scores (id, file_path, sha256, title, filename)
+                VALUES ('sc2', 'C:/Scores/legacy2.pdf', 'sha-legacy2', 'Legacy 2', 'legacy2.pdf');
+                INSERT INTO setlists (id, name, created_at)
+                VALUES ('sl-manual', 'Manuell konsert', '2026-01-01T10:00:00.000Z');
+                INSERT INTO setlist_items (setlist_id, score_id, position)
+                VALUES ('sl-manual', 'sc1', 0), ('sl-manual', 'sc2', 1);
+                ",
+            )
+            .unwrap();
+        }
+
+        let db = Db::open_at(&db_path).unwrap();
+        let all = db.list_setlists().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].id, "sl-manual");
+        assert_eq!(all[0].name, "Manuell konsert");
+        assert_eq!(all[0].source_folder_path, None);
+        assert_eq!(all[0].folder_sync_mode, None);
+        assert_eq!(all[0].last_synced_at, None);
+        assert_eq!(all[0].items.len(), 2);
+
+        // Existing manual setlists remain fully editable
+        let renamed = db.rename_setlist("sl-manual", "Redigerad konsert").unwrap();
+        assert_eq!(renamed.name, "Redigerad konsert");
+        let reordered = db
+            .set_setlist_items(
+                "sl-manual",
+                vec![
+                    SetlistItem {
+                        score_id: "sc2".into(),
+                        position: 0,
+                    },
+                    SetlistItem {
+                        score_id: "sc1".into(),
+                        position: 1,
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(reordered.items[0].score_id, "sc2");
+        assert_eq!(reordered.source_folder_path, None);
+
+        // Folder-linked setlists persist all folder columns
+        let linked = db
+            .create_setlist_with_folder(
+                "2026-12 julkonsert",
+                Some(r"C:\Noter\Sönerna\2026-12 julkonsert"),
+                Some(FolderSyncMode::Single),
+                Some("2026-12-01T12:00:00.000Z"),
+            )
+            .unwrap();
+        assert_eq!(
+            linked.source_folder_path.as_deref(),
+            Some(r"C:\Noter\Sönerna\2026-12 julkonsert")
+        );
+        assert_eq!(linked.folder_sync_mode, Some(FolderSyncMode::Single));
+        assert_eq!(
+            linked.last_synced_at.as_deref(),
+            Some("2026-12-01T12:00:00.000Z")
+        );
+
+        let fetched = db.get_setlist(&linked.id).unwrap().unwrap();
+        assert_eq!(fetched, linked);
+
+        // Unknown legacy/corrupt folder_sync_mode string degrades tolerantly to None
+        db.conn
+            .execute(
+                "UPDATE setlists SET folder_sync_mode = 'legacy_unknown' WHERE id = ?1",
+                params![linked.id],
+            )
+            .unwrap();
+        let tolerant = db.get_setlist(&linked.id).unwrap().unwrap();
+        assert_eq!(tolerant.folder_sync_mode, None);
+
+        drop(db);
+        let _ = std::fs::remove_file(&db_path);
     }
 }

@@ -15,6 +15,8 @@ export interface UseAnnotationSessionOptions {
   onCommit: (next: PageAnnotations) => void;
   language: AppLanguage;
   restoreEpoch?: number;
+  toolState?: AnnotationToolState;
+  onToolStateChange?: (next: AnnotationToolState) => void;
 }
 
 export interface AnnotationSession {
@@ -44,11 +46,22 @@ export function useAnnotationSession({
   onCommit,
   language,
   restoreEpoch = 0,
+  toolState: controlledToolState,
+  onToolStateChange,
 }: UseAnnotationSessionOptions): AnnotationSession {
   const t = getAnnotationTranslations(language);
   const defaultLayerName = getTranslations(language).annotations.defaultLayerName;
-  const [toolState, setToolState] = useState<AnnotationToolState>(() =>
-    createDefaultAnnotationToolState()
+  const [uncontrolledToolState, setUncontrolledToolState] =
+    useState<AnnotationToolState>(() => createDefaultAnnotationToolState());
+  const toolState = controlledToolState ?? uncontrolledToolState;
+  const setToolState = useCallback(
+    (next: AnnotationToolState) => {
+      if (controlledToolState === undefined) {
+        setUncontrolledToolState(next);
+      }
+      onToolStateChange?.(next);
+    },
+    [controlledToolState, onToolStateChange]
   );
   const [activeLayerId, setActiveLayerId] = useState<string>('default');
   const [showAllAnnotations, setShowAllAnnotations] = useState<boolean>(true);

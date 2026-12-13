@@ -1,9 +1,9 @@
 use crate::db::{
-    new_id, normalize_path_str, AppSettings, Bookmark, Db, LibraryFolder, LibraryScanResult,
-    PageAnnotations, ScoreFilter, ScoreMetadataPatch, ScoreRecord, Setlist, SetlistItem,
-    UpsertBookmarkInput,
+    new_id, normalize_path_str, AppSettings, Bookmark, Db, FolderSyncMode, LibraryFolder,
+    LibraryScanResult, PageAnnotations, ScoreFilter, ScoreMetadataPatch, ScoreRecord, Setlist,
+    SetlistItem, UpsertBookmarkInput,
 };
-use crate::library::{self, MAX_PDF_BYTES};
+use crate::library::{self, CreateFromFolderMode, FolderInspectionResult, MAX_PDF_BYTES};
 use crate::wakelock::WakeLockState;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -541,9 +541,104 @@ pub fn list_setlists(state: State<'_, AppState>) -> Result<Vec<Setlist>, String>
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn create_setlist(state: State<'_, AppState>, name: String) -> Result<Setlist, String> {
+pub fn create_setlist(
+    state: State<'_, AppState>,
+    name: String,
+    source_folder_path: Option<String>,
+    folder_sync_mode: Option<FolderSyncMode>,
+    last_synced_at: Option<String>,
+) -> Result<Setlist, String> {
     let db = lock_db(&state)?;
-    db.create_setlist(&name)
+    db.create_setlist_with_folder(
+        &name,
+        source_folder_path.as_deref(),
+        folder_sync_mode,
+        last_synced_at.as_deref(),
+    )
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn inspect_playlist_folder(
+    app: tauri::AppHandle,
+    folder_path: Option<String>,
+) -> Result<Option<FolderInspectionResult>, String> {
+    let explicit = folder_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let target_path = if let Some(raw) = explicit {
+        raw
+    } else {
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            app.dialog().file().blocking_pick_folder()
+        })
+        .await
+        .map_err(|e| format!("Folder picker task failed: {e}"))?;
+
+        let Some(folder) = picked else {
+            return Ok(None);
+        };
+
+        let raw_path = folder
+            .into_path()
+            .map_err(|_| "Selected folder is not on a local filesystem".to_string())?;
+        raw_path.to_string_lossy().into_owned()
+    };
+
+    let inspection = tauri::async_runtime::spawn_blocking(move || {
+        library::inspect_playlist_folder_on_disk(&target_path)
+    })
+    .await
+    .map_err(|e| format!("Folder inspection task failed: {e}"))??;
+
+    Ok(Some(inspection))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn create_setlists_from_folder(
+    state: State<'_, AppState>,
+    folder_path: String,
+    mode: CreateFromFolderMode,
+) -> Result<Vec<Setlist>, String> {
+    let plans = tauri::async_runtime::spawn_blocking(move || {
+        library::prepare_folder_playlist_plan(&folder_path, mode)
+    })
+    .await
+    .map_err(|e| format!("Folder playlist scan task failed: {e}"))??;
+
+    if plans.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let db = lock_db(&state)?;
+    library::apply_folder_playlist_plan(&db, plans)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn sync_setlist_folder(
+    state: State<'_, AppState>,
+    setlist_id: String,
+) -> Result<Setlist, String> {
+    let (source_folder_path, folder_sync_mode) = {
+        let db = lock_db(&state)?;
+        let setlist = db
+            .get_setlist(&setlist_id)?
+            .ok_or_else(|| format!("Setlist not found: {setlist_id}"))?;
+        let folder = setlist
+            .source_folder_path
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("Setlist {setlist_id} is not linked to a folder"))?;
+        (folder, setlist.folder_sync_mode)
+    };
+
+    let discovered = tauri::async_runtime::spawn_blocking(move || {
+        library::prepare_sync_folder(&source_folder_path, folder_sync_mode)
+    })
+    .await
+    .map_err(|e| format!("Setlist folder sync scan task failed: {e}"))??;
+
+    let db = lock_db(&state)?;
+    library::apply_sync_setlist_folder(&db, &setlist_id, discovered)
 }
 
 #[tauri::command(rename_all = "camelCase")]

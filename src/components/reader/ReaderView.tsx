@@ -37,6 +37,20 @@ import {
 } from '../../services/tauriApi';
 import { CropControlsBar, CropOverlay } from './CropOverlay';
 import { ReaderHud } from './ReaderHud';
+import {
+  SCROLL_PAGE_GAP_PX,
+  computeAnchoredScrollOffset,
+  computeFittedLayout,
+  computeScrollPageBoxes,
+  computeVisibleAndPinnedWindow,
+  findActiveScrollPage,
+  type ScrollPageBox,
+} from './scrollLayout';
+import {
+  createTwoFingerGestureRecognizer,
+  type TwoFingerGestureRecognizer,
+  type TwoFingerGestureType,
+} from './twoFingerGesture';
 import './reader.css';
 
 export interface PinchPoint {
@@ -65,6 +79,8 @@ export interface AnnotationOverlayContext {
   showAnnotations: boolean;
   zoomScale: number;
   pinchHandlers: PinchPanHandlers;
+  multiTouchActiveRef?: { current: boolean };
+  registerMultiTouchAbort?: (listener: () => void) => () => void;
 }
 
 export interface ReaderViewProps {
@@ -79,6 +95,7 @@ export interface ReaderViewProps {
   onUpdateScore: (scoreId: string, patch: ScoreMetadataPatch) => void | Promise<void>;
   onPageChange?: (pageNum: number) => void;
   onPageCountReady?: (pageCount: number) => void;
+  onVisiblePagesChange?: (pages: number[]) => void;
   onOpenSettings: () => void;
   onPlaySavedPitch?: (pitch: SavedPitch) => void;
   isAnnotating?: boolean;
@@ -93,6 +110,7 @@ export interface ReaderViewProps {
   restoreEpoch?: number;
   annotationsReady?: boolean;
   onError?: (message: string) => void;
+  onTwoFingerGesture?: (gesture: TwoFingerGestureType) => void;
   renderPageOverlay?: (ctx: AnnotationOverlayContext) => ReactNode;
   annotationToolbarSlot?: ReactNode;
   metronomeSlot?: ReactNode;
@@ -106,34 +124,6 @@ interface ViewTransform {
 }
 
 const IDENTITY_TRANSFORM: ViewTransform = { scale: 1, panX: 0, panY: 0 };
-
-function computeFittedLayout(
-  viewportW: number,
-  viewportH: number,
-  pageW: number,
-  pageH: number,
-  cropRect: NormalizedRect,
-) {
-  const safeVw = Math.max(100, viewportW);
-  const safeVh = Math.max(100, viewportH);
-  const safePw = Math.max(1, pageW);
-  const safePh = Math.max(1, pageH);
-  const cw = Math.max(0.05, Math.min(1, cropRect.width));
-  const ch = Math.max(0.05, Math.min(1, cropRect.height));
-
-  const croppedPdfW = cw * safePw;
-  const croppedPdfH = ch * safePh;
-  const scale = Math.min(safeVw / croppedPdfW, safeVh / croppedPdfH);
-
-  const frameW = Math.round(croppedPdfW * scale);
-  const frameH = Math.round(croppedPdfH * scale);
-  const fullW = frameW / cw;
-  const fullH = frameH / ch;
-  const offsetX = -cropRect.x * fullW;
-  const offsetY = -cropRect.y * fullH;
-
-  return { frameW, frameH, fullW, fullH, offsetX, offsetY };
-}
 
 function RenderedCanvasMirror({
   rendered,
@@ -188,6 +178,7 @@ export function ReaderView({
   onUpdateScore,
   onPageChange,
   onPageCountReady,
+  onVisiblePagesChange,
   onOpenSettings,
   onPlaySavedPitch,
   isAnnotating: controlledAnnotating,
@@ -202,6 +193,7 @@ export function ReaderView({
   restoreEpoch = 0,
   annotationsReady: _annotationsReady = true,
   onError,
+  onTwoFingerGesture,
   renderPageOverlay,
   annotationToolbarSlot,
   metronomeSlot,
@@ -209,10 +201,14 @@ export function ReaderView({
 }: ReaderViewProps) {
   const { t } = useI18n();
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
     width: typeof window !== 'undefined' ? window.innerWidth : 780,
     height: typeof window !== 'undefined' ? window.innerHeight : 1160,
   });
+
+  const readingMode = settings.readingMode ?? 'page';
+  const isScrollMode = readingMode !== 'page';
 
   // PDF document & rendering state
   const [pdfDoc, setPdfDoc] = useState<PdfScoreDocument | null>(null);
@@ -222,6 +218,12 @@ export function ReaderView({
   const [currentPage, setCurrentPage] = useState(Math.max(1, score.lastPage || 1));
   const [renderedCurrent, setRenderedCurrent] = useState<RenderedPage | null>(null);
   const [renderedNext, setRenderedNext] = useState<RenderedPage | null>(null);
+  const [renderedPagesMap, setRenderedPagesMap] = useState<Record<number, RenderedPage>>({});
+  const [pageDimensionsMap, setPageDimensionsMap] = useState<
+    Record<number, { width: number; height: number }>
+  >({});
+  const [dimensionsLoadedUpTo, setDimensionsLoadedUpTo] = useState(0);
+  const [scrollPos, setScrollPos] = useState(0);
   const [renderEpoch, setRenderEpoch] = useState(0);
   const retriedEvictedRef = useRef<WeakSet<RenderedPage>>(new WeakSet());
   const handleCanvasEvicted = useCallback((evicted: RenderedPage) => {
@@ -320,14 +322,73 @@ export function ReaderView({
   // Zoom / Pan state
   const [transform, setTransform] = useState<ViewTransform>(IDENTITY_TRANSFORM);
   const transformRef = useRef<ViewTransform>(IDENTITY_TRANSFORM);
+  const pendingScrollAnchorRef = useRef<{ left: number; top: number } | null>(null);
   const updateTransform = useCallback((next: ViewTransform) => {
     transformRef.current = next;
     setTransform(next);
   }, []);
 
   const resetZoom = useCallback(() => {
+    const prevScale = transformRef.current.scale;
+    if (isScrollMode && scrollContainerRef.current && prevScale > 1.01) {
+      const sc = scrollContainerRef.current;
+      const anchorX = (sc.clientWidth || viewportSize.width) / 2;
+      const anchorY = (sc.clientHeight || viewportSize.height) / 2;
+      const baseLeft = pendingScrollAnchorRef.current?.left ?? sc.scrollLeft;
+      const baseTop = pendingScrollAnchorRef.current?.top ?? sc.scrollTop;
+      pendingScrollAnchorRef.current = {
+        left: computeAnchoredScrollOffset(baseLeft, anchorX, prevScale, 1),
+        top: computeAnchoredScrollOffset(baseTop, anchorY, prevScale, 1),
+      };
+    }
     updateTransform(IDENTITY_TRANSFORM);
-  }, [updateTransform]);
+  }, [isScrollMode, updateTransform, viewportSize.width, viewportSize.height]);
+
+  const effectiveHalfPageMode = !isScrollMode && halfPageMode;
+
+  useEffect(() => {
+    if (isScrollMode) {
+      setHalfTurnPending(false);
+    }
+  }, [isScrollMode]);
+
+  const userScrolledSinceSyncRef = useRef(false);
+  const pendingScrollSyncRef = useRef(false);
+  const pendingSyncTargetPageRef = useRef<number | null>(null);
+  const prevSyncDepsRef = useRef<{
+    pdfDoc: PdfScoreDocument | null;
+    readingMode: AppSettings['readingMode'];
+    initialPage: number | undefined;
+    setlistIndex: number;
+    isScrollMode: boolean;
+  } | null>(null);
+
+  const lastPageDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingLastPageRef = useRef<{ scoreId: string; page: number } | null>(null);
+  const currentPageRef = useRef(currentPage);
+  currentPageRef.current = currentPage;
+  const onUpdateScoreRef = useRef(onUpdateScore);
+  onUpdateScoreRef.current = onUpdateScore;
+  const onPageChangeRef = useRef(onPageChange);
+  onPageChangeRef.current = onPageChange;
+
+  const flushPendingLastPage = useCallback(() => {
+    if (lastPageDebounceRef.current !== null) {
+      clearTimeout(lastPageDebounceRef.current);
+      lastPageDebounceRef.current = null;
+    }
+    const pending = pendingLastPageRef.current;
+    if (pending) {
+      pendingLastPageRef.current = null;
+      void onUpdateScoreRef.current(pending.scoreId, { lastPage: pending.page });
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      flushPendingLastPage();
+    };
+  }, [score.id, flushPendingLastPage]);
 
   // Auto-close Metronome/Piano overlays when entering annotation mode
   useEffect(() => {
@@ -379,8 +440,16 @@ export function ReaderView({
     setLoadErrorCode(null);
     setRenderedCurrent(null);
     setRenderedNext(null);
+    setRenderedPagesMap({});
+    setPageDimensionsMap({});
+    setDimensionsLoadedUpTo(0);
+    setScrollPos(0);
     setHalfTurnPending(false);
     setIsCropping(false);
+    pendingScrollAnchorRef.current = null;
+    userScrolledSinceSyncRef.current = false;
+    pendingScrollSyncRef.current = false;
+    pendingSyncTargetPageRef.current = null;
     resetZoom();
 
     async function openPdf() {
@@ -449,24 +518,237 @@ export function ReaderView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [score.id, score.filePath]);
 
+  // Fetch page dimensions across 1..pageCount for accurate scroll-mode geometry
+  useEffect(() => {
+    if (!pdfDoc) {
+      setPageDimensionsMap({});
+      setDimensionsLoadedUpTo(0);
+      return;
+    }
+    let cancelled = false;
+    const total = pdfDoc.pageCount;
+
+    async function loadDimensions() {
+      const batchSize = 12;
+      for (let start = 1; start <= total; start += batchSize) {
+        if (cancelled) return;
+        const end = Math.min(total, start + batchSize - 1);
+        const entries: Array<[number, { width: number; height: number }]> = [];
+        await Promise.all(
+          Array.from({ length: end - start + 1 }, (_, i) => start + i).map(
+            async (p) => {
+              try {
+                const dim = await pdfDoc!.getPageDimensions(p);
+                entries.push([p, { width: dim.width, height: dim.height }]);
+              } catch {
+                // Keep fallback dimensions if page metrics are unavailable
+              }
+            },
+          ),
+        );
+        if (cancelled) return;
+        if (entries.length > 0) {
+          setPageDimensionsMap((prev) => {
+            const next = { ...prev };
+            for (const [p, dim] of entries) {
+              next[p] = dim;
+            }
+            return next;
+          });
+        }
+        setDimensionsLoadedUpTo(end);
+      }
+    }
+
+    void loadDimensions();
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfDoc]);
+
   const desiredRenderPixelWidth = useMemo(() => {
     const dpr =
       typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2.5) : 1;
-    const zoomBoost = transform.scale > 1.75 ? 1.5 : 1;
+    const zoomBoost = transform.scale > 1.75 ? 1.5 : transform.scale > 1.2 ? 1.25 : 1;
     return Math.round(viewportSize.width * dpr * zoomBoost);
   }, [viewportSize.width, transform.scale]);
 
-  // Render current page (+ next page if half-turn split is active) and warm LRU cache
+  // Crop resolution logic
+  const effectiveCropMode: CropMode =
+    score.crop?.mode ?? (settings.autoCropDefault ? 'auto' : 'none');
+
+  const getCropRectForPage = useCallback(
+    (pageNum: number, rendered: RenderedPage | null): NormalizedRect => {
+      if (isCropping) {
+        return FULL_PAGE_RECT;
+      }
+      if (effectiveCropMode === 'none') {
+        return FULL_PAGE_RECT;
+      }
+      if (effectiveCropMode === 'manual') {
+        return score.crop?.manualBox ?? FULL_PAGE_RECT;
+      }
+      return (
+        score.crop?.autoCache?.[pageNum] ??
+        rendered?.autoCrop ??
+        pdfDoc?.getCachedAutoCrop(pageNum) ??
+        FULL_PAGE_RECT
+      );
+    },
+    [isCropping, effectiveCropMode, score.crop, pdfDoc],
+  );
+
+  const scrollPageLayouts = useMemo(() => {
+    const fallbackW =
+      renderedCurrent?.pageWidth ?? pageDimensionsMap[1]?.width ?? 595;
+    const fallbackH =
+      renderedCurrent?.pageHeight ?? pageDimensionsMap[1]?.height ?? 842;
+    const zoomScale = isScrollMode ? transform.scale : 1;
+    const list: Array<{
+      pageNum: number;
+      layout: ReturnType<typeof computeFittedLayout>;
+    }> = [];
+    for (let p = 1; p <= pageCount; p += 1) {
+      const renderedForPage =
+        renderedPagesMap[p] ?? (p === currentPage ? renderedCurrent : null);
+      const pageW =
+        pageDimensionsMap[p]?.width ?? renderedForPage?.pageWidth ?? fallbackW;
+      const pageH =
+        pageDimensionsMap[p]?.height ?? renderedForPage?.pageHeight ?? fallbackH;
+      const cropRect = getCropRectForPage(p, renderedForPage);
+      const layout = computeFittedLayout(
+        viewportSize.width,
+        viewportSize.height,
+        pageW,
+        pageH,
+        cropRect,
+        zoomScale,
+      );
+      list.push({ pageNum: p, layout });
+    }
+    return list;
+  }, [
+    pageCount,
+    pageDimensionsMap,
+    renderedPagesMap,
+    renderedCurrent,
+    currentPage,
+    isScrollMode,
+    transform.scale,
+    viewportSize.width,
+    viewportSize.height,
+    getCropRectForPage,
+  ]);
+
+  const { boxes: scrollBoxes } = useMemo(() => {
+    const axis = readingMode === 'horizontal' ? 'horizontal' : 'vertical';
+    return computeScrollPageBoxes(
+      scrollPageLayouts.map((item) => ({
+        pageNum: item.pageNum,
+        frameW: item.layout.frameW,
+        frameH: item.layout.frameH,
+      })),
+      axis,
+      SCROLL_PAGE_GAP_PX,
+    );
+  }, [scrollPageLayouts, readingMode]);
+  const scrollBoxesRef = useRef<ScrollPageBox[]>(scrollBoxes);
+  scrollBoxesRef.current = scrollBoxes;
+
+  const scrollExtent =
+    readingMode === 'horizontal'
+      ? scrollContainerRef.current?.clientWidth || viewportSize.width
+      : scrollContainerRef.current?.clientHeight || viewportSize.height;
+
+  const scrollWindow = useMemo(() => {
+    if (!isScrollMode) {
+      return {
+        visiblePages: [currentPage],
+        renderWindowPages: [currentPage],
+        pinnedPages: [
+          currentPage - 1,
+          currentPage,
+          currentPage + 1,
+          currentPage + 2,
+        ].filter((p) => p >= 1 && p <= pageCount),
+      };
+    }
+    return computeVisibleAndPinnedWindow(scrollBoxes, scrollPos, scrollExtent, 6);
+  }, [isScrollMode, currentPage, pageCount, scrollBoxes, scrollPos, scrollExtent]);
+
+  const renderWindowKey = scrollWindow.renderWindowPages.join(',');
+  const pinnedPagesKey = scrollWindow.pinnedPages.join(',');
+  const renderWindowSet = useMemo(
+    () => new Set(scrollWindow.renderWindowPages),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [renderWindowKey],
+  );
+
+  useEffect(() => {
+    if (!pdfDoc || !onVisiblePagesChange) return;
+    onVisiblePagesChange(scrollWindow.renderWindowPages);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pdfDoc, renderWindowKey, onVisiblePagesChange]);
+
+  // Render visible window / current page (+ next page if half-turn split is active) and manage pinned LRU cache
   useEffect(() => {
     if (!pdfDoc) return;
     let cancelled = false;
+
+    const isCancelError = (err: unknown) => {
+      const name = err instanceof Error ? err.name : '';
+      return name === 'RenderingCancelledException' || name === 'AbortError';
+    };
+
+    pdfDoc.setPinnedPages?.(scrollWindow.pinnedPages);
+
+    if (isScrollMode) {
+      const windowPages = scrollWindow.renderWindowPages;
+      for (const p of windowPages) {
+        const cached = pdfDoc.getCachedPage(p, desiredRenderPixelWidth);
+        if (cached && cached.canvas.width > 0 && cached.canvas.height > 0) {
+          setRenderedPagesMap((prev) =>
+            prev[p] === cached ? prev : { ...prev, [p]: cached },
+          );
+          if (p === currentPageRef.current) {
+            setRenderedCurrent(cached);
+          }
+        }
+        void pdfDoc
+          .renderPage(p, desiredRenderPixelWidth)
+          .then((rendered) => {
+            if (cancelled) return;
+            setLoadErrorCode((prev) => (prev === 'render' ? null : prev));
+            setRenderedPagesMap((prev) => ({ ...prev, [p]: rendered }));
+            if (p === currentPageRef.current) {
+              setRenderedCurrent(rendered);
+            }
+            setPageDimensionsMap((prev) =>
+              prev[p]
+                ? prev
+                : {
+                    ...prev,
+                    [p]: { width: rendered.pageWidth, height: rendered.pageHeight },
+                  },
+            );
+          })
+          .catch((err) => {
+            if (!cancelled && !isCancelError(err)) {
+              setLoadErrorCode('render');
+            }
+          });
+      }
+      return () => {
+        cancelled = true;
+      };
+    }
 
     const cachedCurr = pdfDoc.getCachedPage(currentPage, desiredRenderPixelWidth);
     if (cachedCurr && cachedCurr.canvas.width > 0 && cachedCurr.canvas.height > 0) {
       setRenderedCurrent(cachedCurr);
     }
 
-    if (halfTurnPending && currentPage < pageCount) {
+    if (effectiveHalfPageMode && halfTurnPending && currentPage < pageCount) {
       const cachedNext = pdfDoc.getCachedPage(currentPage + 1, desiredRenderPixelWidth);
       if (cachedNext && cachedNext.canvas.width > 0 && cachedNext.canvas.height > 0) {
         setRenderedNext(cachedNext);
@@ -474,11 +756,6 @@ export function ReaderView({
     } else {
       setRenderedNext(null);
     }
-
-    const isCancelError = (err: unknown) => {
-      const name = err instanceof Error ? err.name : '';
-      return name === 'RenderingCancelledException' || name === 'AbortError';
-    };
 
     void pdfDoc
       .renderPage(currentPage, desiredRenderPixelWidth)
@@ -494,7 +771,7 @@ export function ReaderView({
         }
       });
 
-    if (halfTurnPending && currentPage < pageCount) {
+    if (effectiveHalfPageMode && halfTurnPending && currentPage < pageCount) {
       void pdfDoc
         .renderPage(currentPage + 1, desiredRenderPixelWidth)
         .then((rendered) => {
@@ -514,18 +791,204 @@ export function ReaderView({
     return () => {
       cancelled = true;
     };
-  }, [pdfDoc, currentPage, pageCount, halfTurnPending, desiredRenderPixelWidth, renderEpoch]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    pdfDoc,
+    isScrollMode,
+    currentPage,
+    pageCount,
+    effectiveHalfPageMode,
+    halfTurnPending,
+    desiredRenderPixelWidth,
+    renderEpoch,
+    renderWindowKey,
+    pinnedPagesKey,
+  ]);
 
-  // Persist lastPage when page changes
+  // Apply anchored scroll offset after layout-scaled zoom updates
+  useLayoutEffect(() => {
+    if (!isScrollMode) return;
+    const anchor = pendingScrollAnchorRef.current;
+    const sc = scrollContainerRef.current;
+    if (!anchor || !sc) return;
+    pendingScrollAnchorRef.current = null;
+    pendingScrollSyncRef.current = false;
+    pendingSyncTargetPageRef.current = null;
+    userScrolledSinceSyncRef.current = true;
+    sc.scrollLeft = anchor.left;
+    sc.scrollTop = anchor.top;
+    setScrollPos(readingMode === 'horizontal' ? anchor.left : anchor.top);
+  }, [isScrollMode, readingMode, transform.scale]);
+
+  // Sync scroll offset when opening a score at page > 1 or switching reading modes
+  useLayoutEffect(() => {
+    const prev = prevSyncDepsRef.current;
+    const syncInputsChanged =
+      !prev ||
+      prev.pdfDoc !== pdfDoc ||
+      prev.readingMode !== readingMode ||
+      prev.initialPage !== initialPage ||
+      prev.setlistIndex !== setlistIndex ||
+      prev.isScrollMode !== isScrollMode;
+
+    const setlistTargetChanged =
+      Boolean(prev) &&
+      prev!.pdfDoc === pdfDoc &&
+      (prev!.initialPage !== initialPage || prev!.setlistIndex !== setlistIndex);
+
+    prevSyncDepsRef.current = {
+      pdfDoc,
+      readingMode,
+      initialPage,
+      setlistIndex,
+      isScrollMode,
+    };
+
+    if (!pdfDoc || !isScrollMode) {
+      pendingScrollSyncRef.current = false;
+      pendingSyncTargetPageRef.current = null;
+      return;
+    }
+
+    if (syncInputsChanged) {
+      userScrolledSinceSyncRef.current = false;
+      pendingScrollSyncRef.current = true;
+      const requestedTarget =
+        setlistTargetChanged && initialPage !== undefined
+          ? initialPage === -1
+            ? pageCount
+            : Math.max(1, Math.min(pageCount, initialPage))
+          : currentPageRef.current;
+      pendingSyncTargetPageRef.current = requestedTarget;
+    }
+
+    const sc = scrollContainerRef.current;
+    if (!sc) return;
+
+    if (syncInputsChanged) {
+      if (readingMode === 'horizontal') {
+        if (sc.scrollTop !== 0) {
+          sc.scrollTop = 0;
+        }
+      } else {
+        if (sc.scrollLeft !== 0) {
+          sc.scrollLeft = 0;
+        }
+      }
+    }
+
+    if (!pendingScrollSyncRef.current || userScrolledSinceSyncRef.current) {
+      return;
+    }
+
+    const targetPage = pendingSyncTargetPageRef.current ?? currentPageRef.current;
+    if (targetPage > 1 && dimensionsLoadedUpTo < targetPage) {
+      return;
+    }
+
+    const box = scrollBoxesRef.current.find((b) => b.pageNum === targetPage);
+    const targetPos = box ? box.start : 0;
+    if (readingMode === 'horizontal') {
+      if (typeof sc.scrollTo === 'function') {
+        sc.scrollTo({ left: targetPos, top: 0, behavior: 'auto' });
+      } else {
+        sc.scrollLeft = targetPos;
+      }
+      if (sc.scrollTop !== 0) {
+        sc.scrollTop = 0;
+      }
+    } else {
+      if (typeof sc.scrollTo === 'function') {
+        sc.scrollTo({ top: targetPos, left: 0, behavior: 'auto' });
+      } else {
+        sc.scrollTop = targetPos;
+      }
+      if (sc.scrollLeft !== 0) {
+        sc.scrollLeft = 0;
+      }
+    }
+    setScrollPos(targetPos);
+    pendingScrollSyncRef.current = false;
+    pendingSyncTargetPageRef.current = null;
+  }, [
+    pdfDoc,
+    readingMode,
+    initialPage,
+    setlistIndex,
+    isScrollMode,
+    dimensionsLoadedUpTo,
+    pageCount,
+  ]);
+
+  const syncActivePageFromScroll = useCallback(() => {
+    const sc = scrollContainerRef.current;
+    if (!sc || !isScrollMode) return;
+    userScrolledSinceSyncRef.current = true;
+    pendingScrollSyncRef.current = false;
+    pendingSyncTargetPageRef.current = null;
+    const axisPos = readingMode === 'horizontal' ? sc.scrollLeft : sc.scrollTop;
+    const axisExtent =
+      readingMode === 'horizontal'
+        ? sc.clientWidth || viewportSize.width
+        : sc.clientHeight || viewportSize.height;
+    setScrollPos(axisPos);
+    const detected = findActiveScrollPage(scrollBoxesRef.current, axisPos, axisExtent);
+    if (detected !== currentPageRef.current) {
+      setCurrentPage(detected);
+      onPageChangeRef.current?.(detected);
+      if (lastPageDebounceRef.current !== null) {
+        clearTimeout(lastPageDebounceRef.current);
+      }
+      pendingLastPageRef.current = { scoreId: score.id, page: detected };
+      lastPageDebounceRef.current = setTimeout(() => {
+        lastPageDebounceRef.current = null;
+        const pending = pendingLastPageRef.current;
+        if (pending && pending.scoreId === score.id) {
+          pendingLastPageRef.current = null;
+          void onUpdateScoreRef.current(score.id, { lastPage: pending.page });
+        }
+      }, 400);
+    }
+  }, [isScrollMode, readingMode, viewportSize.width, viewportSize.height, score.id]);
+
+  // Persist lastPage when page changes via jump controls
   const jumpToPage = useCallback(
     (targetPage: number) => {
+      if (lastPageDebounceRef.current !== null) {
+        clearTimeout(lastPageDebounceRef.current);
+        lastPageDebounceRef.current = null;
+      }
+      pendingLastPageRef.current = null;
       const clamped = Math.max(1, Math.min(pageCount, Math.round(targetPage)));
       setHalfTurnPending(false);
       setCurrentPage(clamped);
       onPageChange?.(clamped);
       void onUpdateScore(score.id, { lastPage: clamped });
+
+      if (isScrollMode && scrollContainerRef.current) {
+        pendingScrollSyncRef.current = false;
+        pendingSyncTargetPageRef.current = null;
+        userScrolledSinceSyncRef.current = true;
+        const sc = scrollContainerRef.current;
+        const box = scrollBoxesRef.current.find((b) => b.pageNum === clamped);
+        const targetPos = box ? box.start : 0;
+        if (readingMode === 'horizontal') {
+          if (typeof sc.scrollTo === 'function') {
+            sc.scrollTo({ left: targetPos, behavior: 'auto' });
+          } else {
+            sc.scrollLeft = targetPos;
+          }
+        } else {
+          if (typeof sc.scrollTo === 'function') {
+            sc.scrollTo({ top: targetPos, behavior: 'auto' });
+          } else {
+            sc.scrollTop = targetPos;
+          }
+        }
+        setScrollPos(targetPos);
+      }
     },
-    [pageCount, onPageChange, onUpdateScore, score.id],
+    [pageCount, onPageChange, onUpdateScore, score.id, isScrollMode, readingMode],
   );
 
   // Sync page when navigating across repeated scores in a setlist
@@ -540,7 +1003,7 @@ export function ReaderView({
   }, [initialPage, setlistIndex]);
 
   const goNext = useCallback(() => {
-    if (halfPageMode) {
+    if (effectiveHalfPageMode) {
       if (halfTurnPending) {
         if (currentPage < pageCount) {
           jumpToPage(currentPage + 1);
@@ -565,7 +1028,7 @@ export function ReaderView({
       onSelectSetlistScore(setlistIndex + 1, 1);
     }
   }, [
-    halfPageMode,
+    effectiveHalfPageMode,
     halfTurnPending,
     currentPage,
     pageCount,
@@ -713,6 +1176,8 @@ export function ReaderView({
     initialScale: number;
     initialPanX: number;
     initialPanY: number;
+    initialScrollLeft: number;
+    initialScrollTop: number;
   } | null>(null);
 
   const onPinchPanStart = useCallback((pointers: PinchPanPointerInput[]) => {
@@ -731,6 +1196,10 @@ export function ReaderView({
       initialScale: current.scale,
       initialPanX: current.panX,
       initialPanY: current.panY,
+      initialScrollLeft:
+        pendingScrollAnchorRef.current?.left ?? scrollContainerRef.current?.scrollLeft ?? 0,
+      initialScrollTop:
+        pendingScrollAnchorRef.current?.top ?? scrollContainerRef.current?.scrollTop ?? 0,
     };
   }, []);
 
@@ -742,26 +1211,55 @@ export function ReaderView({
       const stage = stageRef.current;
       if (!ps || !stage) return;
 
-      const rect = stage.getBoundingClientRect();
-      const centerX = rect.left + rect.width / 2;
-      const centerY = rect.top + rect.height / 2;
-
       const dist = Math.max(
         1,
         Math.hypot(p2.clientX - p1.clientX, p2.clientY - p1.clientY),
       );
-      const midX = (p1.clientX + p2.clientX) / 2;
-      const midY = (p1.clientY + p2.clientY) / 2;
-
       const nextScale = Math.max(
         1,
         Math.min(4, ps.initialScale * (dist / ps.initialDist)),
       );
 
+      if (isScrollMode) {
+        const targetScale = nextScale <= 1.01 ? 1 : nextScale;
+        const sc = scrollContainerRef.current;
+        if (sc) {
+          const scRect = sc.getBoundingClientRect();
+          const anchorX = Math.max(0, ps.initialMid.x - scRect.left);
+          const anchorY = Math.max(0, ps.initialMid.y - scRect.top);
+          pendingScrollAnchorRef.current = {
+            left: computeAnchoredScrollOffset(
+              ps.initialScrollLeft,
+              anchorX,
+              ps.initialScale,
+              targetScale,
+            ),
+            top: computeAnchoredScrollOffset(
+              ps.initialScrollTop,
+              anchorY,
+              ps.initialScale,
+              targetScale,
+            ),
+          };
+        }
+        updateTransform(
+          targetScale === 1
+            ? IDENTITY_TRANSFORM
+            : { scale: targetScale, panX: 0, panY: 0 },
+        );
+        return;
+      }
+
       if (nextScale <= 1.01) {
         updateTransform(IDENTITY_TRANSFORM);
         return;
       }
+
+      const rect = stage.getBoundingClientRect();
+      const centerX = rect.left + rect.width / 2;
+      const centerY = rect.top + rect.height / 2;
+      const midX = (p1.clientX + p2.clientX) / 2;
+      const midY = (p1.clientY + p2.clientY) / 2;
 
       const contentX = (ps.initialMid.x - centerX - ps.initialPanX) / ps.initialScale;
       const contentY = (ps.initialMid.y - centerY - ps.initialPanY) / ps.initialScale;
@@ -775,20 +1273,68 @@ export function ReaderView({
         panY: clamped.panY,
       });
     },
-    [clampPan, updateTransform],
+    [clampPan, isScrollMode, updateTransform],
   );
 
   const onPinchPanEnd = useCallback(() => {
     pinchStateRef.current = null;
     if (transformRef.current.scale <= 1.03) {
-      updateTransform(IDENTITY_TRANSFORM);
+      resetZoom();
     }
-  }, [updateTransform]);
+  }, [resetZoom]);
 
   const pinchHandlers = useMemo<PinchPanHandlers>(
     () => ({ onPinchPanStart, onPinchPanMove, onPinchPanEnd }),
     [onPinchPanStart, onPinchPanMove, onPinchPanEnd],
   );
+
+  // Stage-level 2-finger gesture recognition & multi-touch abort coordination
+  const onTwoFingerGestureRef = useRef(onTwoFingerGesture);
+  onTwoFingerGestureRef.current = onTwoFingerGesture;
+  const stageTouchPointersRef = useRef<Set<number>>(new Set());
+  const stageMultiTouchActiveRef = useRef(false);
+  const stageMultiTouchAbortListenersRef = useRef<Set<() => void>>(new Set());
+  const registerMultiTouchAbort = useCallback((listener: () => void) => {
+    stageMultiTouchAbortListenersRef.current.add(listener);
+    return () => {
+      stageMultiTouchAbortListenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const gestureRecognizerRef = useRef<TwoFingerGestureRecognizer | null>(null);
+  if (!gestureRecognizerRef.current) {
+    gestureRecognizerRef.current = createTwoFingerGestureRecognizer({
+      enabled: false,
+      onGesture: (gesture) => {
+        onTwoFingerGestureRef.current?.(gesture);
+      },
+    });
+  }
+
+  useEffect(() => {
+    return () => {
+      gestureRecognizerRef.current?.destroy();
+    };
+  }, []);
+
+  const gesturesActive =
+    settings.twoFingerGesturesEnabled &&
+    Boolean(onTwoFingerGesture) &&
+    !isCropping &&
+    !modalOpen &&
+    !bookmarksOpen &&
+    !loadingPdf &&
+    loadErrorCode === null;
+
+  useEffect(() => {
+    gestureRecognizerRef.current?.setEnabled(gesturesActive);
+  }, [gesturesActive]);
+
+  useEffect(() => {
+    gestureRecognizerRef.current?.reset();
+    stageTouchPointersRef.current.clear();
+    stageMultiTouchActiveRef.current = false;
+  }, [score.id]);
 
   // Reading mode pointer gesture state (tap zones, swipe, 1-finger pan, 2-finger pinch)
   const activePointersRef = useRef<Map<number, PinchPoint>>(new Map());
@@ -820,31 +1366,68 @@ export function ReaderView({
     }
     activePointersRef.current.clear();
     singleGestureRef.current = null;
+    stageTouchPointersRef.current.clear();
+    stageMultiTouchActiveRef.current = false;
   }, [onPinchPanEnd]);
 
   useEffect(() => {
     if (isAnnotating || isCropping) {
-      clearStagePointers();
+      if (pinchStateRef.current) {
+        onPinchPanEnd();
+      }
+      activePointersRef.current.clear();
+      singleGestureRef.current = null;
     }
-  }, [isAnnotating, isCropping, clearStagePointers]);
+  }, [isAnnotating, isCropping, onPinchPanEnd]);
 
   useEffect(() => {
-    window.addEventListener('blur', clearStagePointers);
-    return () => window.removeEventListener('blur', clearStagePointers);
+    const handleBlur = () => {
+      clearStagePointers();
+      gestureRecognizerRef.current?.reset();
+    };
+    window.addEventListener('blur', handleBlur);
+    return () => window.removeEventListener('blur', handleBlur);
   }, [clearStagePointers]);
 
+  function isIgnoredStageTarget(target: EventTarget | null): boolean {
+    return (
+      target instanceof Element &&
+      Boolean(target.closest('.notl-sare-text-popover, .notl-sare-selection-handle'))
+    );
+  }
+
   function handleStagePointerDown(e: ReactPointerEvent<HTMLDivElement>) {
+    if (isIgnoredStageTarget(e.target)) return;
+
+    if (e.pointerType !== 'mouse') {
+      stageTouchPointersRef.current.add(e.pointerId);
+      if (stageTouchPointersRef.current.size >= 2) {
+        stageMultiTouchActiveRef.current = true;
+        for (const listener of stageMultiTouchAbortListenersRef.current) {
+          listener();
+        }
+      }
+      gestureRecognizerRef.current?.onPointerDown({
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+    }
+
     if (isAnnotating || isCropping) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
 
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore synthetic events in tests that lack pointer capture.
-    }
-
     const pt = { x: e.clientX, y: e.clientY };
     activePointersRef.current.set(e.pointerId, pt);
+
+    if (!isScrollMode || activePointersRef.current.size >= 2) {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore synthetic events in tests that lack pointer capture.
+      }
+    }
 
     if (activePointersRef.current.size === 1) {
       singleGestureRef.current = {
@@ -868,6 +1451,17 @@ export function ReaderView({
   }
 
   function handleStagePointerMove(e: ReactPointerEvent<HTMLDivElement>) {
+    if (isIgnoredStageTarget(e.target)) return;
+
+    if (e.pointerType !== 'mouse') {
+      gestureRecognizerRef.current?.onPointerMove({
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+    }
+
     if (isAnnotating || isCropping) return;
     if (!activePointersRef.current.has(e.pointerId)) return;
 
@@ -888,7 +1482,7 @@ export function ReaderView({
       g.moved = true;
     }
 
-    if (transformRef.current.scale > 1.05) {
+    if (!isScrollMode && transformRef.current.scale > 1.05) {
       const clamped = clampPan(
         g.initialPanX + dx,
         g.initialPanY + dy,
@@ -915,6 +1509,21 @@ export function ReaderView({
   function handleStagePointerUp(e: ReactPointerEvent<HTMLDivElement>) {
     releaseStagePointerCapture(e);
 
+    if (e.pointerType !== 'mouse') {
+      stageTouchPointersRef.current.delete(e.pointerId);
+      if (stageTouchPointersRef.current.size === 0) {
+        stageMultiTouchActiveRef.current = false;
+      }
+      if (!isIgnoredStageTarget(e.target)) {
+        gestureRecognizerRef.current?.onPointerUp({
+          pointerId: e.pointerId,
+          pointerType: e.pointerType,
+          clientX: e.clientX,
+          clientY: e.clientY,
+        });
+      }
+    }
+
     if (isAnnotating || isCropping) {
       activePointersRef.current.delete(e.pointerId);
       return;
@@ -940,6 +1549,13 @@ export function ReaderView({
     const dy = e.clientY - g.startY;
     const dist = Math.hypot(dx, dy);
     const elapsed = performance.now() - g.startTime;
+
+    if (isScrollMode) {
+      if (dist < 14 && elapsed < 380) {
+        setHudVisible((prev) => !prev);
+      }
+      return;
+    }
 
     // Swipe navigation when not zoomed
     if (
@@ -1002,6 +1618,38 @@ export function ReaderView({
 
   function handleStagePointerCancel(e: ReactPointerEvent<HTMLDivElement>) {
     releaseStagePointerCapture(e);
+    if (e.pointerType !== 'mouse') {
+      stageTouchPointersRef.current.delete(e.pointerId);
+      if (stageTouchPointersRef.current.size === 0) {
+        stageMultiTouchActiveRef.current = false;
+      }
+      gestureRecognizerRef.current?.onPointerCancel({
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+    }
+    const wasPinching = activePointersRef.current.size >= 2;
+    activePointersRef.current.delete(e.pointerId);
+    if (wasPinching && activePointersRef.current.size < 2) {
+      onPinchPanEnd();
+    }
+    if (activePointersRef.current.size === 0) {
+      singleGestureRef.current = null;
+    }
+  }
+
+  function handleStageLostPointerCapture(e: ReactPointerEvent<HTMLDivElement>) {
+    if (stageTouchPointersRef.current.has(e.pointerId)) {
+      stageTouchPointersRef.current.delete(e.pointerId);
+      if (stageTouchPointersRef.current.size === 0) {
+        stageMultiTouchActiveRef.current = false;
+      }
+    }
+    if (!activePointersRef.current.has(e.pointerId)) {
+      return;
+    }
     const wasPinching = activePointersRef.current.size >= 2;
     activePointersRef.current.delete(e.pointerId);
     if (wasPinching && activePointersRef.current.size < 2) {
@@ -1018,6 +1666,48 @@ export function ReaderView({
 
     function handleWheel(e: WheelEvent) {
       if (isCropping) return;
+
+      if (isScrollMode) {
+        if (e.ctrlKey) {
+          if (Math.abs(e.deltaY) === 0) return;
+          e.preventDefault();
+          const prevScale = transformRef.current.scale;
+          const factor = e.deltaY < 0 ? 1.12 : 0.89;
+          const rawNext = Math.max(1, Math.min(4, prevScale * factor));
+          const nextScale = rawNext <= 1.02 ? 1 : rawNext;
+          const sc = scrollContainerRef.current;
+          if (sc) {
+            const scRect = sc.getBoundingClientRect();
+            const anchorX =
+              e.clientX > 0 ? Math.max(0, e.clientX - scRect.left) : (sc.clientWidth || viewportSize.width) / 2;
+            const anchorY =
+              e.clientY > 0 ? Math.max(0, e.clientY - scRect.top) : (sc.clientHeight || viewportSize.height) / 2;
+            const baseLeft = pendingScrollAnchorRef.current?.left ?? sc.scrollLeft;
+            const baseTop = pendingScrollAnchorRef.current?.top ?? sc.scrollTop;
+            pendingScrollAnchorRef.current = {
+              left: computeAnchoredScrollOffset(baseLeft, anchorX, prevScale, nextScale),
+              top: computeAnchoredScrollOffset(baseTop, anchorY, prevScale, nextScale),
+            };
+          }
+          updateTransform(
+            nextScale === 1
+              ? IDENTITY_TRANSFORM
+              : { scale: nextScale, panX: 0, panY: 0 },
+          );
+          return;
+        }
+
+        if (readingMode === 'horizontal' && Math.abs(e.deltaY) > 0) {
+          e.preventDefault();
+          const sc = scrollContainerRef.current;
+          if (sc) {
+            sc.scrollLeft = Math.max(0, sc.scrollLeft + e.deltaY + e.deltaX);
+            syncActivePageFromScroll();
+          }
+        }
+        return;
+      }
+
       if (!e.ctrlKey && Math.abs(e.deltaY) === 0) return;
       if (!e.ctrlKey && transformRef.current.scale <= 1.01) return;
       e.preventDefault();
@@ -1040,32 +1730,17 @@ export function ReaderView({
 
     stage.addEventListener('wheel', handleWheel, { passive: false });
     return () => stage.removeEventListener('wheel', handleWheel);
-  }, [isCropping, clampPan, resetZoom, updateTransform]);
-
-  // Crop resolution logic
-  const effectiveCropMode: CropMode =
-    score.crop?.mode ?? (settings.autoCropDefault ? 'auto' : 'none');
-
-  function getCropRectForPage(
-    pageNum: number,
-    rendered: RenderedPage | null,
-  ): NormalizedRect {
-    if (isCropping) {
-      return FULL_PAGE_RECT;
-    }
-    if (effectiveCropMode === 'none') {
-      return FULL_PAGE_RECT;
-    }
-    if (effectiveCropMode === 'manual') {
-      return score.crop?.manualBox ?? FULL_PAGE_RECT;
-    }
-    return (
-      score.crop?.autoCache?.[pageNum] ??
-      rendered?.autoCrop ??
-      pdfDoc?.getCachedAutoCrop(pageNum) ??
-      FULL_PAGE_RECT
-    );
-  }
+  }, [
+    isCropping,
+    isScrollMode,
+    readingMode,
+    clampPan,
+    resetZoom,
+    updateTransform,
+    syncActivePageFromScroll,
+    viewportSize.width,
+    viewportSize.height,
+  ]);
 
   const enterManualCrop = useCallback(() => {
     resetZoom();
@@ -1167,7 +1842,12 @@ export function ReaderView({
     nextCrop,
   );
 
-  const showHalfSplit = halfTurnPending && currentPage < pageCount && !isCropping;
+  const showHalfSplit =
+    !isScrollMode &&
+    effectiveHalfPageMode &&
+    halfTurnPending &&
+    currentPage < pageCount &&
+    !isCropping;
   const splitFrameW = Math.max(currLayout.frameW, nextLayout.frameW);
   const splitFrameH = Math.max(currLayout.frameH, nextLayout.frameH);
 
@@ -1175,12 +1855,12 @@ export function ReaderView({
     <div className="reader-root">
       <div
         ref={stageRef}
-        className="reader-stage"
+        className={`reader-stage ${isScrollMode ? 'is-scroll-mode' : ''}`}
         onPointerDown={handleStagePointerDown}
         onPointerMove={handleStagePointerMove}
         onPointerUp={handleStagePointerUp}
         onPointerCancel={handleStagePointerCancel}
-        onLostPointerCapture={handleStagePointerCancel}
+        onLostPointerCapture={handleStageLostPointerCapture}
       >
         {loadingPdf && !renderedCurrent ? (
           <div className="reader-loading-state">
@@ -1192,6 +1872,93 @@ export function ReaderView({
             <button type="button" className="hud-btn" onClick={onBackToLibrary}>
               {t.reader.backToLibrary}
             </button>
+          </div>
+        ) : isScrollMode ? (
+          <div
+            ref={scrollContainerRef}
+            className={`reader-scroll-container is-${readingMode}`}
+            data-zoom-scale={transform.scale}
+            onScroll={syncActivePageFromScroll}
+          >
+            <div
+              className={`reader-scroll-flow is-${readingMode}`}
+              style={{
+                flexDirection: readingMode === 'horizontal' ? 'row' : 'column',
+                gap: `${SCROLL_PAGE_GAP_PX}px`,
+              }}
+            >
+              {scrollPageLayouts.map(({ pageNum, layout }) => {
+                const inWindow = renderWindowSet.has(pageNum);
+                const cachedFallback = inWindow
+                  ? pdfDoc?.getCachedPage(pageNum, desiredRenderPixelWidth) ?? null
+                  : null;
+                const rendered =
+                  renderedPagesMap[pageNum] ??
+                  (pageNum === currentPage ? renderedCurrent : null) ??
+                  cachedFallback;
+                const croppingThisPage = isCropping && pageNum === currentPage;
+                return (
+                  <div
+                    key={pageNum}
+                    data-page-num={pageNum}
+                    className={`reader-crop-frame ${croppingThisPage ? 'is-cropping' : ''}`}
+                    style={{
+                      width: layout.frameW,
+                      height: layout.frameH,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <div
+                      className="reader-page-surface paper-tinted"
+                      style={{
+                        width: layout.fullW,
+                        height: layout.fullH,
+                        left: layout.offsetX,
+                        top: layout.offsetY,
+                      }}
+                    >
+                      {inWindow && rendered && (
+                        <RenderedCanvasMirror
+                          rendered={rendered}
+                          width={layout.fullW}
+                          height={layout.fullH}
+                          onEvicted={handleCanvasEvicted}
+                        />
+                      )}
+                      {inWindow && renderPageOverlay && !isCropping && (
+                        <div
+                          className="reader-overlay-layer"
+                          style={{ pointerEvents: isAnnotating ? 'auto' : 'none' }}
+                        >
+                          {renderPageOverlay({
+                            score,
+                            pageNum,
+                            pageWidth: layout.fullW,
+                            pageHeight: layout.fullH,
+                            isAnnotating,
+                            showAnnotations,
+                            zoomScale: transform.scale,
+                            pinchHandlers,
+                            multiTouchActiveRef: stageMultiTouchActiveRef,
+                            registerMultiTouchAbort,
+                          })}
+                        </div>
+                      )}
+                    </div>
+                    {croppingThisPage && (
+                      <CropOverlay
+                        initialRect={cropDraftRect}
+                        rect={cropDraftRect}
+                        onRectChange={setCropDraftRect}
+                        showControls={false}
+                        onApply={handleApplyManualCrop}
+                        onCancel={() => setIsCropping(false)}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         ) : (
           <div
@@ -1243,6 +2010,8 @@ export function ReaderView({
                               showAnnotations,
                               zoomScale: transform.scale,
                               pinchHandlers,
+                              multiTouchActiveRef: stageMultiTouchActiveRef,
+                              registerMultiTouchAbort,
                             })}
                           </div>
                         )}
@@ -1291,6 +2060,8 @@ export function ReaderView({
                               showAnnotations,
                               zoomScale: transform.scale,
                               pinchHandlers,
+                              multiTouchActiveRef: stageMultiTouchActiveRef,
+                              registerMultiTouchAbort,
                             })}
                           </div>
                         )}
@@ -1341,6 +2112,8 @@ export function ReaderView({
                         showAnnotations,
                         zoomScale: transform.scale,
                         pinchHandlers,
+                        multiTouchActiveRef: stageMultiTouchActiveRef,
+                        registerMultiTouchAbort,
                       })}
                     </div>
                   )}
@@ -1377,7 +2150,7 @@ export function ReaderView({
         currentPage={currentPage}
         pageCount={pageCount}
         cropMode={effectiveCropMode}
-        halfPageMode={halfPageMode}
+        halfPageMode={effectiveHalfPageMode}
         zoomScale={transform.scale}
         bookmarkCount={bookmarks.length}
         isAnnotating={isAnnotating}
@@ -1415,6 +2188,7 @@ export function ReaderView({
         onToggleMetronome={() => setMetronomeOpen(!metronomeOpen)}
         onTogglePiano={() => setPianoOpen(!pianoOpen)}
         onToggleHalfPageMode={() => {
+          if (isScrollMode) return;
           setHalfPageMode((prev) => {
             if (prev) setHalfTurnPending(false);
             return !prev;

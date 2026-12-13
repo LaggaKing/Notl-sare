@@ -5,6 +5,22 @@ All notable changes to Notl-sare will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-alpha.2] - 2026-12-13
+
+Windows alpha update (`v0.1.0-alpha.2`) with persistent annotation preferences, per-tool opacity, two-finger annotation gestures, continuous vertical/horizontal scroll modes, folder-linked setlists, and library improvements.
+
+### Added
+- **Persistent Annotation Settings**: Saved active annotation tool, colors, stroke/stamp/text sizes, per-tool opacity, shape type, stamp type, and toolbar dock position (`top`/`bottom`) in SQLite `AppSettings` and included them in JSON backup/restore across sessions.
+- **Per-Tool Opacity Controls**: Added separate 10–100% opacity sliders for pen, highlighter, shapes, stamps, and text annotations, applied on canvas and preserved in exported PDFs (backward-compatible with annotations lacking `opacity`).
+- **Two-Finger Annotation Gestures**: Added default-enabled two-finger touch shortcuts (toggleable in Settings): 2-finger double-tap opens/toggles Pen, and 2-finger triple-tap opens/toggles Highlighter without interfering with pinch-zoom.
+- **Continuous Scroll Reading Modes**: Added global Vertical Scroll and Horizontal Scroll modes alongside Page-by-Page mode in Settings, with centered page fitting, smooth mouse-wheel/touch/zoom support, and live page/annotation synchronization.
+- **Folder-Based Setlists & Sync**: Added "Create from folder" in Setlists with automatic single-setlist vs. per-subfolder selection, recursive nested-PDF collection, natural filename sorting, automatic library import/SHA-256 reconciliation, and a `"Sync folder"` action that appends new PDFs without disrupting custom setlist order.
+- **Library Folder Path Display & Search**: Displayed subtle relative folder paths on library score cards (with full path hover tooltips) and matched folder paths in library search.
+- **Expanded Verification**: Added comprehensive unit, Rust, and E2E test suites (`vitest.e2e.config.ts`, `tests/e2e/`).
+
+### Fixed
+- **Library Resume Card Clipping**: Prevented `.resume-hero` ("Fortsätt läsa") and `.library-controls` from shrinking and clipping in the library scroll layout when many scores are present.
+
 ## [0.1.0-alpha.1] - 2026-11-27
 
 Initial public Windows alpha test release (`v0.1.0-alpha.1`).

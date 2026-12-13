@@ -24,9 +24,11 @@ import type {
   TextAnnotation,
 } from '../types';
 import {
+  clamp01,
   computeBracketPoints,
   computeDefaultSlurControl,
   cubicSvgPathForPoints,
+  resolveAnnotationOpacity,
 } from '../components/annotations/geometry';
 import {
   circlePrimitiveToPath,
@@ -252,10 +254,12 @@ function drawStrokeOnPage(
   const pathD = cubicSvgPathForPoints(stroke.points, metrics.pageW, metrics.pageH);
   if (!pathD) return;
 
-  const { rgb: strokeColor } = parseColor(stroke.color);
+  const { rgb: strokeColor, alpha: colorAlpha } = parseColor(stroke.color);
   const strokeWidthPt = Math.max(0.5, stroke.width * metrics.pageW);
   const isMultiply = stroke.tool === 'highlighter' || Boolean(stroke.multiply);
-  const opacity = Math.max(0, Math.min(1, stroke.opacity ?? 1));
+  const opacity =
+    resolveAnnotationOpacity(stroke) *
+    (colorAlpha !== undefined ? clamp01(colorAlpha) : 1);
 
   page.pushOperators(pushGraphicsState(), setLineJoin(LineJoinStyle.Round));
   page.drawSvgPath(pathD, {
@@ -276,8 +280,11 @@ function drawShapeOnPage(
   shape: ShapeAnnotation,
   metrics: LocalVisualMetrics
 ): void {
-  const { rgb: strokeColor } = parseColor(shape.color);
+  const { rgb: strokeColor, alpha: colorAlpha } = parseColor(shape.color);
   const lineWidthPt = Math.max(0.5, shape.width * metrics.pageW);
+  const opacity =
+    resolveAnnotationOpacity(shape) *
+    (colorAlpha !== undefined ? clamp01(colorAlpha) : 1);
 
   switch (shape.shapeType) {
     case 'line': {
@@ -286,6 +293,7 @@ function drawShapeOnPage(
         end: toVisualPdfPoint(shape.end, metrics),
         thickness: lineWidthPt,
         color: strokeColor,
+        opacity,
         lineCap: LineCapStyle.Round,
       });
       break;
@@ -305,6 +313,7 @@ function drawShapeOnPage(
         scale: 1,
         borderColor: strokeColor,
         borderWidth: lineWidthPt,
+        borderOpacity: opacity,
         borderLineCap: LineCapStyle.Round,
       });
       page.pushOperators(popGraphicsState());
@@ -323,6 +332,7 @@ function drawShapeOnPage(
         size: radiusPt,
         borderColor: strokeColor,
         borderWidth: lineWidthPt,
+        borderOpacity: opacity,
       });
       break;
     }
@@ -342,6 +352,7 @@ function drawShapeOnPage(
         yScale: ry,
         borderColor: strokeColor,
         borderWidth: lineWidthPt,
+        borderOpacity: opacity,
       });
       break;
     }
@@ -369,6 +380,7 @@ function drawShapeOnPage(
         scale: 1,
         borderColor: strokeColor,
         borderWidth: lineWidthPt,
+        borderOpacity: opacity,
         borderLineCap: LineCapStyle.Round,
       });
       break;
@@ -393,7 +405,10 @@ function drawStampOnPage(
   const svgScale = renderedWidthPt / def.width;
   const center = toVisualPdfPoint(stamp.position, metrics);
   const rotation = stamp.rotation ?? 0;
-  const { rgb: stampColor } = parseColor(stamp.color);
+  const { rgb: stampColor, alpha: colorAlpha } = parseColor(stamp.color);
+  const opacity =
+    resolveAnnotationOpacity(stamp) *
+    (colorAlpha !== undefined ? clamp01(colorAlpha) : 1);
 
   for (const prim of def.primitives) {
     if (prim.kind === 'path' || prim.kind === 'circle') {
@@ -419,8 +434,10 @@ function drawStampOnPage(
         scale: svgScale,
         rotate: degrees(-rotation),
         color: hasFill ? stampColor : undefined,
+        opacity: hasFill ? opacity : undefined,
         borderColor: hasStroke ? stampColor : undefined,
         borderWidth: hasStroke ? (prim.strokeWidth ?? 2.2) : 0,
+        borderOpacity: hasStroke ? opacity : undefined,
         borderLineCap:
           prim.kind === 'path' ? mapLineCap(prim.strokeLinecap) : LineCapStyle.Round,
       });
@@ -462,6 +479,7 @@ function drawStampOnPage(
         size: fontSizePt,
         font,
         color: stampColor,
+        opacity,
         rotate: degrees(-rotation),
       });
     }
@@ -480,7 +498,10 @@ function drawTextAnnotationOnPage(
   const lineHeightPt = fontSizePt * 1.25;
   const xPt = item.position.x * metrics.pageW;
   const yTopPt = (1 - item.position.y) * metrics.pageH;
-  const { rgb: textColor } = parseColor(item.color);
+  const { rgb: textColor, alpha: textAlpha } = parseColor(item.color);
+  const itemOpacity = resolveAnnotationOpacity(item);
+  const textOpacity =
+    itemOpacity * (textAlpha !== undefined ? clamp01(textAlpha) : 1);
 
   const rawLines = item.text.split(/\r?\n/);
   const lines = rawLines.map((line) => sanitizeForPdfFont(line, font));
@@ -493,16 +514,18 @@ function drawTextAnnotationOnPage(
     );
     const padX = fontSizePt * 0.25;
     const totalHeight = lines.length * lineHeightPt + fontSizePt * 0.4;
+    const baseBgAlpha =
+      bgAlpha !== undefined ? Math.min(clamp01(bgAlpha), 0.92) : 0.9;
     page.drawRectangle({
       x: xPt - padX,
       y: yTopPt - totalHeight,
       width: maxLineWidth + padX * 2,
       height: totalHeight,
       color: bgRgb,
-      opacity: bgAlpha !== undefined ? Math.min(bgAlpha, 0.92) : 0.9,
+      opacity: baseBgAlpha * itemOpacity,
       borderColor: textColor,
       borderWidth: 0.75,
-      borderOpacity: 0.22,
+      borderOpacity: 0.22 * itemOpacity,
     });
   }
 
@@ -515,6 +538,7 @@ function drawTextAnnotationOnPage(
       size: fontSizePt,
       font,
       color: textColor,
+      opacity: textOpacity,
     });
   }
 }

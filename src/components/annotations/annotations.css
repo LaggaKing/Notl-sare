@@ -310,6 +310,43 @@
   border-color: var(--accent);
 }
 
+.notl-sare-opacity-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.notl-sare-opacity-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.notl-sare-opacity-slider {
+  width: 96px;
+  min-width: 84px;
+  min-height: var(--touch-target-min, 48px);
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  background-color: transparent;
+  border: none;
+  border-radius: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.notl-sare-opacity-value {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  min-width: 40px;
+  text-align: right;
+}
+
 .notl-sare-ann-hint {
   font-size: 13px;
   color: var(--text-secondary);

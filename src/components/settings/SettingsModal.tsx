@@ -6,6 +6,7 @@ import type {
   AppTheme,
   NoteNaming,
   PaperTint,
+  ReadingMode,
 } from '../../types';
 import { formatMessage, useI18n } from '../../i18n';
 import {
@@ -32,11 +33,12 @@ interface ToggleRowProps {
 }
 
 function ToggleRow({ label, hint, checked, onToggle }: ToggleRowProps) {
+  const isChecked = Boolean(checked);
   return (
     <button
       type="button"
       role="switch"
-      aria-checked={checked}
+      aria-checked={isChecked}
       className="settings-toggle-row"
       onClick={onToggle}
     >
@@ -44,7 +46,7 @@ function ToggleRow({ label, hint, checked, onToggle }: ToggleRowProps) {
         <span className="settings-toggle-title">{label}</span>
         {hint && <span className="settings-toggle-hint">{hint}</span>}
       </span>
-      <span className={`settings-switch ${checked ? 'is-on' : ''}`} aria-hidden="true">
+      <span className={`settings-switch ${isChecked ? 'is-on' : ''}`} aria-hidden="true">
         <span className="settings-switch-thumb" />
       </span>
     </button>
@@ -169,6 +171,12 @@ export function SettingsModal({
     { value: 'none', label: t.settings.paperNormal },
     { value: 'warm', label: t.settings.paperWarm },
     { value: 'night', label: t.settings.paperNight },
+  ];
+
+  const readingModeOptions: { value: ReadingMode; label: string }[] = [
+    { value: 'page', label: t.settings.readingModePage },
+    { value: 'vertical', label: t.settings.readingModeVertical },
+    { value: 'horizontal', label: t.settings.readingModeHorizontal },
   ];
 
   return (
@@ -305,6 +313,23 @@ export function SettingsModal({
           </div>
 
           <div className="settings-group">
+            <span className="settings-group-label">{t.settings.readingMode}</span>
+            <div className="settings-segmented">
+              {readingModeOptions.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={settings.readingMode === opt.value}
+                  className={`settings-option-btn ${settings.readingMode === opt.value ? 'is-active' : ''}`}
+                  onClick={() => updateField('readingMode', opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="settings-group">
             <span className="settings-group-label">
               {t.settings.navigationSection}
             </span>
@@ -342,6 +367,23 @@ export function SettingsModal({
               checked={settings.wakeLockEnabled}
               onToggle={() =>
                 updateField('wakeLockEnabled', !settings.wakeLockEnabled)
+              }
+            />
+          </div>
+
+          <div className="settings-group">
+            <span className="settings-group-label">
+              {t.settings.annotationsSection}
+            </span>
+            <ToggleRow
+              label={t.settings.twoFingerGestures}
+              hint={t.settings.twoFingerGesturesHint}
+              checked={settings.twoFingerGesturesEnabled}
+              onToggle={() =>
+                updateField(
+                  'twoFingerGesturesEnabled',
+                  !settings.twoFingerGesturesEnabled,
+                )
               }
             />
           </div>

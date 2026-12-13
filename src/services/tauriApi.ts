@@ -1,15 +1,23 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
+  DEFAULT_ANNOTATION_TOOL_STATE,
   DEFAULT_APP_SETTINGS,
   IPC_COMMANDS,
+  createDefaultAnnotationToolState,
   type AnnotationItem,
   type AnnotationLayer,
+  type AnnotationTool,
+  type AnnotationToolbarDock,
+  type AnnotationToolState,
   type AppLanguage,
   type AppSettings,
   type AppTheme,
   type Bookmark,
+  type CreateFromFolderMode,
   type CropMode,
   type CropSettings,
+  type FolderInspectionResult,
+  type FolderSyncMode,
   type IpcCommandName,
   type IpcContractMap,
   type LibraryFolder,
@@ -19,6 +27,7 @@ import {
   type NoteNaming,
   type PageAnnotations,
   type PaperTint,
+  type ReadingMode,
   type SavedPitch,
   type ScoreFilter,
   type ScoreMetadataPatch,
@@ -26,6 +35,8 @@ import {
   type Setlist,
   type SetlistItem,
   type ShapeType,
+  type StampType,
+  type StrokeSizePreset,
   type TimeSignature,
   type UpsertBookmarkInput,
 } from '../types';
@@ -56,6 +67,9 @@ export interface NotlSareBackupSetlistV1 {
   id: string;
   name: string;
   createdAt: string;
+  sourceFolderPath?: string | null;
+  folderSyncMode?: FolderSyncMode | null;
+  lastSyncedAt?: string | null;
   items: Array<{
     sha256: string;
     filePath?: string;
@@ -131,6 +145,60 @@ const VALID_LANGUAGES = new Set<AppLanguage>(['sv', 'en']);
 const VALID_NOTE_NAMINGS = new Set<NoteNaming>(['auto', 'sv', 'en']);
 const VALID_THEMES = new Set<AppTheme>(['dark', 'light']);
 const VALID_PAPER_TINTS = new Set<PaperTint>(['none', 'warm', 'night']);
+const VALID_READING_MODES = new Set<ReadingMode>(['page', 'vertical', 'horizontal']);
+const VALID_FOLDER_SYNC_MODES = new Set<FolderSyncMode>(['single', 'subfolder', 'direct']);
+const VALID_TOOLBAR_DOCKS = new Set<AnnotationToolbarDock>(['top', 'bottom']);
+const VALID_ANNOTATION_TOOLS = new Set<AnnotationTool>([
+  'select',
+  'highlighter',
+  'pen',
+  'eraser',
+  'shape',
+  'stamp',
+  'text',
+]);
+const VALID_SIZE_PRESETS = new Set<StrokeSizePreset>(['s', 'm', 'l']);
+const VALID_STAMP_TYPES = new Set<StampType>([
+  'breath',
+  'no_breath',
+  'caesura',
+  'fermata',
+  'cutoff',
+  'pitch_up',
+  'pitch_down',
+  'sharp',
+  'flat',
+  'natural',
+  'half_step',
+  'whole_step',
+  'ppp',
+  'pp',
+  'p',
+  'mp',
+  'mf',
+  'f',
+  'ff',
+  'fff',
+  'sfz',
+  'fp',
+  'cresc_text',
+  'dim_text',
+  'cresc_hairpin',
+  'dim_hairpin',
+  'accent',
+  'staccato',
+  'tenuto',
+  'marcato',
+  'segno',
+  'coda',
+  'dc',
+  'ds',
+  'fine',
+  'repeat_start',
+  'repeat_end',
+  'turn_page',
+  'watch_conductor',
+]);
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /**
@@ -975,9 +1043,28 @@ export async function listSetlists(): Promise<Setlist[]> {
   return readStorageJson<Setlist[]>(LS_KEYS.setlists, []);
 }
 
-export async function createSetlist(name: string): Promise<Setlist> {
+export interface CreateSetlistOptions {
+  sourceFolderPath?: string | null;
+  folderSyncMode?: FolderSyncMode | null;
+  lastSyncedAt?: string | null;
+}
+
+export async function createSetlist(
+  name: string,
+  options?: CreateSetlistOptions,
+): Promise<Setlist> {
   if (isTauriEnv()) {
-    return tauriInvoke(IPC_COMMANDS.CREATE_SETLIST, { name });
+    const args: IpcContractMap[typeof IPC_COMMANDS.CREATE_SETLIST]['args'] = { name };
+    if (options?.sourceFolderPath !== undefined) {
+      args.sourceFolderPath = options.sourceFolderPath;
+    }
+    if (options?.folderSyncMode !== undefined) {
+      args.folderSyncMode = options.folderSyncMode;
+    }
+    if (options?.lastSyncedAt !== undefined) {
+      args.lastSyncedAt = options.lastSyncedAt;
+    }
+    return tauriInvoke(IPC_COMMANDS.CREATE_SETLIST, args);
   }
   const clean = name.trim();
   if (!clean) throw new Error('Setlist name cannot be empty');
@@ -987,9 +1074,45 @@ export async function createSetlist(name: string): Promise<Setlist> {
     name: clean,
     createdAt: new Date().toISOString(),
     items: [],
+    ...(options?.sourceFolderPath !== undefined
+      ? { sourceFolderPath: options.sourceFolderPath }
+      : {}),
+    ...(options?.folderSyncMode !== undefined
+      ? { folderSyncMode: options.folderSyncMode }
+      : {}),
+    ...(options?.lastSyncedAt !== undefined ? { lastSyncedAt: options.lastSyncedAt } : {}),
   };
   writeStorageJson(LS_KEYS.setlists, [...all, created]);
   return created;
+}
+
+export async function inspectPlaylistFolder(
+  folderPath?: string,
+): Promise<FolderInspectionResult | null> {
+  if (isTauriEnv()) {
+    return tauriInvoke(
+      IPC_COMMANDS.INSPECT_PLAYLIST_FOLDER,
+      folderPath ? { folderPath } : {},
+    );
+  }
+  return null;
+}
+
+export async function createSetlistsFromFolder(
+  folderPath: string,
+  mode: CreateFromFolderMode,
+): Promise<Setlist[]> {
+  if (isTauriEnv()) {
+    return tauriInvoke(IPC_COMMANDS.CREATE_SETLISTS_FROM_FOLDER, { folderPath, mode });
+  }
+  throw new Error('Folder-based playlists require the desktop app.');
+}
+
+export async function syncSetlistFolder(setlistId: string): Promise<Setlist> {
+  if (isTauriEnv()) {
+    return tauriInvoke(IPC_COMMANDS.SYNC_SETLIST_FOLDER, { setlistId });
+  }
+  throw new Error('Folder-based playlists require the desktop app.');
 }
 
 export async function renameSetlist(setlistId: string, name: string): Promise<Setlist> {
@@ -1086,32 +1209,153 @@ export async function savePageAnnotations(
   return saved;
 }
 
+function normalizeToolOpacity(val: unknown, fallback: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) {
+    return fallback;
+  }
+  return Math.min(1, Math.max(0.1, val));
+}
+
+function normalizeToolColor(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  return STRICT_COLOR_RE.test(trimmed) ? trimmed : fallback;
+}
+
+function normalizeAnnotationToolState(raw: unknown): AnnotationToolState {
+  const defaults = createDefaultAnnotationToolState();
+  if (!isPlainObject(raw)) {
+    return defaults;
+  }
+  return {
+    tool:
+      typeof raw.tool === 'string' && VALID_ANNOTATION_TOOLS.has(raw.tool as AnnotationTool)
+        ? (raw.tool as AnnotationTool)
+        : defaults.tool,
+    highlighterColor: normalizeToolColor(raw.highlighterColor, defaults.highlighterColor),
+    highlighterSize:
+      typeof raw.highlighterSize === 'string' &&
+      VALID_SIZE_PRESETS.has(raw.highlighterSize as StrokeSizePreset)
+        ? (raw.highlighterSize as StrokeSizePreset)
+        : defaults.highlighterSize,
+    highlighterOpacity: normalizeToolOpacity(
+      raw.highlighterOpacity,
+      defaults.highlighterOpacity,
+    ),
+    penColor: normalizeToolColor(raw.penColor, defaults.penColor),
+    penSize:
+      typeof raw.penSize === 'string' && VALID_SIZE_PRESETS.has(raw.penSize as StrokeSizePreset)
+        ? (raw.penSize as StrokeSizePreset)
+        : defaults.penSize,
+    penOpacity: normalizeToolOpacity(raw.penOpacity, defaults.penOpacity),
+    shapeType:
+      typeof raw.shapeType === 'string' && VALID_SHAPE_TYPES.has(raw.shapeType as ShapeType)
+        ? (raw.shapeType as ShapeType)
+        : defaults.shapeType,
+    shapeColor: normalizeToolColor(raw.shapeColor, defaults.shapeColor),
+    shapeSize:
+      typeof raw.shapeSize === 'string' && VALID_SIZE_PRESETS.has(raw.shapeSize as StrokeSizePreset)
+        ? (raw.shapeSize as StrokeSizePreset)
+        : defaults.shapeSize,
+    shapeOpacity: normalizeToolOpacity(raw.shapeOpacity, defaults.shapeOpacity),
+    stampType:
+      typeof raw.stampType === 'string' && VALID_STAMP_TYPES.has(raw.stampType as StampType)
+        ? (raw.stampType as StampType)
+        : defaults.stampType,
+    stampColor: normalizeToolColor(raw.stampColor, defaults.stampColor),
+    stampSize:
+      typeof raw.stampSize === 'string' && VALID_SIZE_PRESETS.has(raw.stampSize as StrokeSizePreset)
+        ? (raw.stampSize as StrokeSizePreset)
+        : defaults.stampSize,
+    stampOpacity: normalizeToolOpacity(raw.stampOpacity, defaults.stampOpacity),
+    textColor: normalizeToolColor(raw.textColor, defaults.textColor),
+    textSize:
+      typeof raw.textSize === 'string' && VALID_SIZE_PRESETS.has(raw.textSize as StrokeSizePreset)
+        ? (raw.textSize as StrokeSizePreset)
+        : defaults.textSize,
+    textOpacity: normalizeToolOpacity(raw.textOpacity, defaults.textOpacity),
+  };
+}
+
+function normalizeAppSettings(raw: unknown): AppSettings {
+  const src = isPlainObject(raw) ? raw : {};
+  const rawPitch = src.referencePitchHz;
+  const referencePitchHz =
+    typeof rawPitch === 'number' && Number.isFinite(rawPitch)
+      ? Math.min(444, Math.max(438, rawPitch))
+      : DEFAULT_APP_SETTINGS.referencePitchHz;
+
+  return {
+    language:
+      typeof src.language === 'string' && VALID_LANGUAGES.has(src.language as AppLanguage)
+        ? (src.language as AppLanguage)
+        : DEFAULT_APP_SETTINGS.language,
+    noteNaming:
+      typeof src.noteNaming === 'string' && VALID_NOTE_NAMINGS.has(src.noteNaming as NoteNaming)
+        ? (src.noteNaming as NoteNaming)
+        : DEFAULT_APP_SETTINGS.noteNaming,
+    theme:
+      typeof src.theme === 'string' && VALID_THEMES.has(src.theme as AppTheme)
+        ? (src.theme as AppTheme)
+        : DEFAULT_APP_SETTINGS.theme,
+    paperTint:
+      typeof src.paperTint === 'string' && VALID_PAPER_TINTS.has(src.paperTint as PaperTint)
+        ? (src.paperTint as PaperTint)
+        : DEFAULT_APP_SETTINGS.paperTint,
+    referencePitchHz,
+    swipeEnabled:
+      typeof src.swipeEnabled === 'boolean'
+        ? src.swipeEnabled
+        : DEFAULT_APP_SETTINGS.swipeEnabled,
+    tapZonesEnabled:
+      typeof src.tapZonesEnabled === 'boolean'
+        ? src.tapZonesEnabled
+        : DEFAULT_APP_SETTINGS.tapZonesEnabled,
+    halfPageModeDefault:
+      typeof src.halfPageModeDefault === 'boolean'
+        ? src.halfPageModeDefault
+        : DEFAULT_APP_SETTINGS.halfPageModeDefault,
+    autoCropDefault:
+      typeof src.autoCropDefault === 'boolean'
+        ? src.autoCropDefault
+        : DEFAULT_APP_SETTINGS.autoCropDefault,
+    defaultVoiceProfile: 'bass',
+    wakeLockEnabled:
+      typeof src.wakeLockEnabled === 'boolean'
+        ? src.wakeLockEnabled
+        : DEFAULT_APP_SETTINGS.wakeLockEnabled,
+    readingMode:
+      typeof src.readingMode === 'string' && VALID_READING_MODES.has(src.readingMode as ReadingMode)
+        ? (src.readingMode as ReadingMode)
+        : DEFAULT_APP_SETTINGS.readingMode,
+    twoFingerGesturesEnabled:
+      typeof src.twoFingerGesturesEnabled === 'boolean'
+        ? src.twoFingerGesturesEnabled
+        : DEFAULT_APP_SETTINGS.twoFingerGesturesEnabled,
+    annotationToolbarDock:
+      typeof src.annotationToolbarDock === 'string' &&
+      VALID_TOOLBAR_DOCKS.has(src.annotationToolbarDock as AnnotationToolbarDock)
+        ? (src.annotationToolbarDock as AnnotationToolbarDock)
+        : DEFAULT_APP_SETTINGS.annotationToolbarDock,
+    annotationToolState: normalizeAnnotationToolState(src.annotationToolState),
+  };
+}
+
 export async function getSettings(): Promise<AppSettings> {
   if (isTauriEnv()) {
     return tauriInvoke(IPC_COMMANDS.GET_SETTINGS, {});
   }
-  const stored = readStorageJson<Partial<AppSettings>>(LS_KEYS.settings, {});
-  return {
-    ...DEFAULT_APP_SETTINGS,
-    ...stored,
-    referencePitchHz: Math.min(
-      444,
-      Math.max(438, stored.referencePitchHz ?? DEFAULT_APP_SETTINGS.referencePitchHz),
-    ),
-  };
+  const stored = readStorageJson<unknown>(LS_KEYS.settings, {});
+  return normalizeAppSettings(stored);
 }
 
 export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
+  const normalized = normalizeAppSettings(settings);
   if (isTauriEnv()) {
-    return tauriInvoke(IPC_COMMANDS.SAVE_SETTINGS, { settings });
+    return tauriInvoke(IPC_COMMANDS.SAVE_SETTINGS, { settings: normalized });
   }
-  const clamped: AppSettings = {
-    ...DEFAULT_APP_SETTINGS,
-    ...settings,
-    referencePitchHz: Math.min(444, Math.max(438, settings.referencePitchHz)),
-  };
-  writeStorageJson(LS_KEYS.settings, clamped);
-  return clamped;
+  writeStorageJson(LS_KEYS.settings, normalized);
+  return normalized;
 }
 
 function ensureWakeLockVisibilityListener(): void {
@@ -1266,6 +1510,9 @@ export async function exportBackupJson(): Promise<string> {
     id: sl.id,
     name: sl.name,
     createdAt: sl.createdAt,
+    ...(sl.sourceFolderPath !== undefined ? { sourceFolderPath: sl.sourceFolderPath } : {}),
+    ...(sl.folderSyncMode !== undefined ? { folderSyncMode: sl.folderSyncMode } : {}),
+    ...(sl.lastSyncedAt !== undefined ? { lastSyncedAt: sl.lastSyncedAt } : {}),
     items: sl.items
       .map((item) => {
         const score = scoreById.get(item.scoreId);
@@ -1414,11 +1661,135 @@ function validateSavedPitch(val: unknown): SavedPitch | null {
   return pitch;
 }
 
+function validateOptionalOpacity(val: unknown, label: string): number | undefined {
+  if (val === undefined || val === null) {
+    return undefined;
+  }
+  const op = assertFiniteNumber(val, label);
+  if (op < 0 || op > 1) {
+    throw new Error(`Invalid ${label}: must be between 0 and 1`);
+  }
+  return op;
+}
+
+function validateSizePreset(val: unknown, label: string): StrokeSizePreset {
+  if (typeof val !== 'string' || !VALID_SIZE_PRESETS.has(val as StrokeSizePreset)) {
+    throw new Error(`Invalid ${label}`);
+  }
+  return val as StrokeSizePreset;
+}
+
+function validateToolOpacity(val: unknown, label: string): number {
+  const op = assertFiniteNumber(val, label);
+  if (op < 0.1 || op > 1) {
+    throw new Error(`Invalid ${label}: must be between 0.1 and 1`);
+  }
+  return op;
+}
+
+function validateAnnotationToolState(val: unknown): AnnotationToolState {
+  if (!isPlainObject(val)) {
+    throw new Error('Invalid settings.annotationToolState');
+  }
+  const next = createDefaultAnnotationToolState();
+  if (val.tool !== undefined) {
+    if (typeof val.tool !== 'string' || !VALID_ANNOTATION_TOOLS.has(val.tool as AnnotationTool)) {
+      throw new Error('Invalid settings.annotationToolState.tool');
+    }
+    next.tool = val.tool as AnnotationTool;
+  }
+  if (val.highlighterColor !== undefined) {
+    next.highlighterColor = assertValidColor(
+      val.highlighterColor,
+      'settings.annotationToolState.highlighterColor',
+    );
+  }
+  if (val.highlighterSize !== undefined) {
+    next.highlighterSize = validateSizePreset(
+      val.highlighterSize,
+      'settings.annotationToolState.highlighterSize',
+    );
+  }
+  if (val.highlighterOpacity !== undefined) {
+    next.highlighterOpacity = validateToolOpacity(
+      val.highlighterOpacity,
+      'settings.annotationToolState.highlighterOpacity',
+    );
+  }
+  if (val.penColor !== undefined) {
+    next.penColor = assertValidColor(val.penColor, 'settings.annotationToolState.penColor');
+  }
+  if (val.penSize !== undefined) {
+    next.penSize = validateSizePreset(val.penSize, 'settings.annotationToolState.penSize');
+  }
+  if (val.penOpacity !== undefined) {
+    next.penOpacity = validateToolOpacity(val.penOpacity, 'settings.annotationToolState.penOpacity');
+  }
+  if (val.shapeType !== undefined) {
+    if (
+      typeof val.shapeType !== 'string' ||
+      !VALID_SHAPE_TYPES.has(val.shapeType as ShapeType)
+    ) {
+      throw new Error('Invalid settings.annotationToolState.shapeType');
+    }
+    next.shapeType = val.shapeType as ShapeType;
+  }
+  if (val.shapeColor !== undefined) {
+    next.shapeColor = assertValidColor(val.shapeColor, 'settings.annotationToolState.shapeColor');
+  }
+  if (val.shapeSize !== undefined) {
+    next.shapeSize = validateSizePreset(val.shapeSize, 'settings.annotationToolState.shapeSize');
+  }
+  if (val.shapeOpacity !== undefined) {
+    next.shapeOpacity = validateToolOpacity(
+      val.shapeOpacity,
+      'settings.annotationToolState.shapeOpacity',
+    );
+  }
+  if (val.stampType !== undefined) {
+    if (
+      typeof val.stampType !== 'string' ||
+      !VALID_STAMP_TYPES.has(val.stampType as StampType)
+    ) {
+      throw new Error('Invalid settings.annotationToolState.stampType');
+    }
+    next.stampType = val.stampType as StampType;
+  }
+  if (val.stampColor !== undefined) {
+    next.stampColor = assertValidColor(val.stampColor, 'settings.annotationToolState.stampColor');
+  }
+  if (val.stampSize !== undefined) {
+    next.stampSize = validateSizePreset(val.stampSize, 'settings.annotationToolState.stampSize');
+  }
+  if (val.stampOpacity !== undefined) {
+    next.stampOpacity = validateToolOpacity(
+      val.stampOpacity,
+      'settings.annotationToolState.stampOpacity',
+    );
+  }
+  if (val.textColor !== undefined) {
+    next.textColor = assertValidColor(val.textColor, 'settings.annotationToolState.textColor');
+  }
+  if (val.textSize !== undefined) {
+    next.textSize = validateSizePreset(val.textSize, 'settings.annotationToolState.textSize');
+  }
+  if (val.textOpacity !== undefined) {
+    next.textOpacity = validateToolOpacity(
+      val.textOpacity,
+      'settings.annotationToolState.textOpacity',
+    );
+  }
+  return next;
+}
+
 function validateSettings(val: unknown): AppSettings {
   if (!isPlainObject(val)) {
     throw new Error('Invalid settings object in backup');
   }
-  const next: AppSettings = { ...DEFAULT_APP_SETTINGS };
+  const next: AppSettings = {
+    ...DEFAULT_APP_SETTINGS,
+    annotationToolState: { ...DEFAULT_ANNOTATION_TOOL_STATE },
+  };
   if (val.language !== undefined) {
     if (typeof val.language !== 'string' || !VALID_LANGUAGES.has(val.language as AppLanguage)) {
       throw new Error('Invalid settings.language');
@@ -1459,6 +1830,7 @@ function validateSettings(val: unknown): AppSettings {
     'halfPageModeDefault',
     'autoCropDefault',
     'wakeLockEnabled',
+    'twoFingerGesturesEnabled',
   ] as const;
   for (const key of boolKeys) {
     if (val[key] !== undefined) {
@@ -1473,6 +1845,27 @@ function validateSettings(val: unknown): AppSettings {
       throw new Error('Invalid settings.defaultVoiceProfile');
     }
     next.defaultVoiceProfile = 'bass';
+  }
+  if (val.readingMode !== undefined) {
+    if (
+      typeof val.readingMode !== 'string' ||
+      !VALID_READING_MODES.has(val.readingMode as ReadingMode)
+    ) {
+      throw new Error('Invalid settings.readingMode');
+    }
+    next.readingMode = val.readingMode as ReadingMode;
+  }
+  if (val.annotationToolbarDock !== undefined) {
+    if (
+      typeof val.annotationToolbarDock !== 'string' ||
+      !VALID_TOOLBAR_DOCKS.has(val.annotationToolbarDock as AnnotationToolbarDock)
+    ) {
+      throw new Error('Invalid settings.annotationToolbarDock');
+    }
+    next.annotationToolbarDock = val.annotationToolbarDock as AnnotationToolbarDock;
+  }
+  if (val.annotationToolState !== undefined) {
+    next.annotationToolState = validateAnnotationToolState(val.annotationToolState);
   }
   return next;
 }
@@ -1508,7 +1901,7 @@ function validateAnnotationItem(val: unknown, idx: number): AnnotationItem {
     if (width <= 0 || width > 1) {
       throw new Error(`Invalid stroke width at [${idx}]`);
     }
-    const opacity = assertUnitNumber(val.opacity, `stroke[${idx}].opacity`);
+    const opacity = validateOptionalOpacity(val.opacity, `stroke[${idx}].opacity`);
     const color = assertValidColor(val.color, `stroke[${idx}].color`);
     const multiply =
       val.multiply !== undefined
@@ -1526,7 +1919,7 @@ function validateAnnotationItem(val: unknown, idx: number): AnnotationItem {
       points,
       color,
       width,
-      opacity,
+      ...(opacity !== undefined ? { opacity } : {}),
       ...(multiply !== undefined ? { multiply } : {}),
     };
   }
@@ -1539,6 +1932,7 @@ function validateAnnotationItem(val: unknown, idx: number): AnnotationItem {
     if (width <= 0 || width > 1) {
       throw new Error(`Invalid shape width at [${idx}]`);
     }
+    const opacity = validateOptionalOpacity(val.opacity, `shape[${idx}].opacity`);
     return {
       kind: 'shape',
       id,
@@ -1551,11 +1945,15 @@ function validateAnnotationItem(val: unknown, idx: number): AnnotationItem {
         : {}),
       color: assertValidColor(val.color, `shape[${idx}].color`),
       width,
+      ...(opacity !== undefined ? { opacity } : {}),
     };
   }
 
   if (kind === 'stamp') {
     const stampType = assertBoundedString(val.stampType, `stamp[${idx}].stampType`, 64);
+    if (!VALID_STAMP_TYPES.has(stampType as StampType)) {
+      throw new Error(`Invalid stampType at [${idx}]`);
+    }
     const scale = assertFiniteNumber(val.scale, `stamp[${idx}].scale`);
     if (scale <= 0 || scale > 20) {
       throw new Error(`Invalid stamp scale at [${idx}]`);
@@ -1564,15 +1962,17 @@ function validateAnnotationItem(val: unknown, idx: number): AnnotationItem {
       val.rotation !== undefined
         ? assertFiniteNumber(val.rotation, `stamp[${idx}].rotation`)
         : undefined;
+    const opacity = validateOptionalOpacity(val.opacity, `stamp[${idx}].opacity`);
     return {
       kind: 'stamp',
       id,
       layerId,
-      stampType: stampType as AnnotationItem extends { kind: 'stamp'; stampType: infer S } ? S : never,
+      stampType: stampType as StampType,
       position: validateNormalizedPoint(val.position, `stamp[${idx}].position`),
       scale,
       ...(rotation !== undefined ? { rotation } : {}),
       color: assertValidColor(val.color, `stamp[${idx}].color`),
+      ...(opacity !== undefined ? { opacity } : {}),
     };
   }
 
@@ -1586,6 +1986,7 @@ function validateAnnotationItem(val: unknown, idx: number): AnnotationItem {
       val.bgColor !== undefined
         ? assertValidColor(val.bgColor, `text[${idx}].bgColor`)
         : undefined;
+    const opacity = validateOptionalOpacity(val.opacity, `text[${idx}].opacity`);
     return {
       kind: 'text',
       id,
@@ -1595,6 +1996,7 @@ function validateAnnotationItem(val: unknown, idx: number): AnnotationItem {
       fontSize,
       color: assertValidColor(val.color, `text[${idx}].color`),
       ...(bgColor !== undefined ? { bgColor } : {}),
+      ...(opacity !== undefined ? { opacity } : {}),
     };
   }
 
@@ -1658,6 +2060,9 @@ interface ValidatedScoreEntry {
 
 interface ValidatedSetlistEntry {
   name: string;
+  sourceFolderPath?: string | null;
+  folderSyncMode?: FolderSyncMode | null;
+  lastSyncedAt?: string | null;
   items: Array<{
     sha256: string;
     filePath?: string;
@@ -1847,6 +2252,37 @@ function parseAndValidateBackupJson(jsonText: string): ValidatedBackupPayload {
       }
       const name = assertBoundedString(sl.name, `setlists[${sIdx}].name`, MAX_STRING_MED).trim();
       if (!name) continue;
+      let sourceFolderPath: string | null | undefined;
+      if (sl.sourceFolderPath !== undefined) {
+        sourceFolderPath =
+          sl.sourceFolderPath === null
+            ? null
+            : assertBoundedString(
+                sl.sourceFolderPath,
+                `setlists[${sIdx}].sourceFolderPath`,
+                MAX_STRING_TEXT,
+              );
+      }
+      let folderSyncMode: FolderSyncMode | null | undefined;
+      if (sl.folderSyncMode !== undefined) {
+        if (sl.folderSyncMode === null) {
+          folderSyncMode = null;
+        } else if (
+          typeof sl.folderSyncMode === 'string' &&
+          VALID_FOLDER_SYNC_MODES.has(sl.folderSyncMode as FolderSyncMode)
+        ) {
+          folderSyncMode = sl.folderSyncMode as FolderSyncMode;
+        } else {
+          throw new Error(`Invalid setlists[${sIdx}].folderSyncMode`);
+        }
+      }
+      let lastSyncedAt: string | null | undefined;
+      if (sl.lastSyncedAt !== undefined) {
+        lastSyncedAt =
+          sl.lastSyncedAt === null
+            ? null
+            : assertBoundedString(sl.lastSyncedAt, `setlists[${sIdx}].lastSyncedAt`, 64);
+      }
       if (sl.items !== undefined && (!Array.isArray(sl.items) || sl.items.length > MAX_ITEMS_PER_SETLIST)) {
         throw new Error(`Invalid setlist items [${sIdx}]`);
       }
@@ -1872,7 +2308,13 @@ function parseAndValidateBackupJson(jsonText: string): ValidatedBackupPayload {
         }
         return { sha256, filePath, filename, position };
       });
-      setlists.push({ name, items });
+      setlists.push({
+        name,
+        ...(sourceFolderPath !== undefined ? { sourceFolderPath } : {}),
+        ...(folderSyncMode !== undefined ? { folderSyncMode } : {}),
+        ...(lastSyncedAt !== undefined ? { lastSyncedAt } : {}),
+        items,
+      });
     }
   }
 
@@ -1974,7 +2416,22 @@ export async function importBackupJson(
       const existing = existingSetlists.find(
         (s) => s.name.toLowerCase() === slEntry.name.toLowerCase(),
       );
-      const targetSl = existing ?? (await createSetlist(slEntry.name));
+      const hasFolderMeta =
+        slEntry.sourceFolderPath !== undefined ||
+        slEntry.folderSyncMode !== undefined ||
+        slEntry.lastSyncedAt !== undefined;
+      const targetSl =
+        existing ??
+        (await createSetlist(
+          slEntry.name,
+          hasFolderMeta
+            ? {
+                sourceFolderPath: slEntry.sourceFolderPath,
+                folderSyncMode: slEntry.folderSyncMode,
+                lastSyncedAt: slEntry.lastSyncedAt,
+              }
+            : undefined,
+        ));
       await setSetlistItems(targetSl.id, mappedItems);
     }
   }

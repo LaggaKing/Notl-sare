@@ -83,6 +83,18 @@ export interface TranslationDict {
     nextPiece: string;
     previousPiece: string;
     pieceProgress: string;
+    fromFolder: string;
+    folderChoiceTitle: string;
+    folderChoiceDescription: string;
+    folderSingleOption: string;
+    folderPerSubfolderOption: string;
+    syncFolder: string;
+    syncingFolder: string;
+    folderLinkedLabel: string;
+    noPdfsInFolder: string;
+    folderImportSummary: string;
+    folderSyncSummary: string;
+    folderActionNonTauri: string;
   };
   reader: {
     backToLibrary: string;
@@ -147,6 +159,10 @@ export interface TranslationDict {
     paperNormal: string;
     paperWarm: string;
     paperNight: string;
+    readingMode: string;
+    readingModePage: string;
+    readingModeVertical: string;
+    readingModeHorizontal: string;
     navigationSection: string;
     swipeToTurn: string;
     tapZones: string;
@@ -154,6 +170,9 @@ export interface TranslationDict {
     autoCropDefault: string;
     wakeLock: string;
     wakeLockHint: string;
+    annotationsSection: string;
+    twoFingerGestures: string;
+    twoFingerGesturesHint: string;
     backupSection: string;
     backupExport: string;
     backupRestore: string;
@@ -266,6 +285,19 @@ export const sv: TranslationDict = {
     nextPiece: 'Nästa stycke',
     previousPiece: 'Föregående stycke',
     pieceProgress: 'Stycke {index} av {total}',
+    fromFolder: 'Skapa från mapp',
+    folderChoiceTitle: 'Importera mapp som spellista',
+    folderChoiceDescription:
+      'Mappen "{name}" innehåller {subfolders} undermappar med totalt {count} PDF-noter. Hur vill du skapa spellistor?',
+    folderSingleOption: 'En spellista för hela mappen',
+    folderPerSubfolderOption: 'En spellista per undermapp',
+    syncFolder: 'Synka mapp',
+    syncingFolder: 'Synkar...',
+    folderLinkedLabel: 'Mapp: {path}',
+    noPdfsInFolder: 'Inga PDF-filer hittades i den valda mappen.',
+    folderImportSummary: 'Skapade {count} spellistor från mappen.',
+    folderSyncSummary: 'Mappen synkad ({count} stycken totalt).',
+    folderActionNonTauri: 'Mappbaserade spellistor kräver skrivbordsappen.',
   },
   reader: {
     backToLibrary: 'Bibliotek',
@@ -330,6 +362,10 @@ export const sv: TranslationDict = {
     paperNormal: 'Normal',
     paperWarm: 'Varmt papper',
     paperNight: 'Nattläge',
+    readingMode: 'Läsläge',
+    readingModePage: 'Sida för sida',
+    readingModeVertical: 'Vertikal skroll',
+    readingModeHorizontal: 'Horisontell skroll',
     navigationSection: 'Bläddring & visning',
     swipeToTurn: 'Svep för att bläddra',
     tapZones: 'Tryckzoner (vänster / mitten / höger)',
@@ -337,6 +373,9 @@ export const sv: TranslationDict = {
     autoCropDefault: 'Automatisk beskärning som standard',
     wakeLock: 'Skärmlås (håll vaken)',
     wakeLockHint: 'Hindrar skärmen från att slockna när du läser noter.',
+    annotationsSection: 'Anteckningar',
+    twoFingerGestures: '2-fingersgester',
+    twoFingerGesturesHint: 'Dubbeltryck med två fingrar för Penna, trippeltryck för Stämmarkering.',
     backupSection: 'Säkerhetskopia',
     backupExport: 'Säkerhetskopiera anteckningar',
     backupRestore: 'Återställ anteckningar',

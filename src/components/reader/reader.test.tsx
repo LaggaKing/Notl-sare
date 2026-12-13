@@ -15,7 +15,19 @@ import {
 import { I18nProvider } from '../../i18n';
 import * as pdfModule from '../../pdf';
 import * as tauriApi from '../../services/tauriApi';
-import { CropOverlay, ReaderHud, ReaderView } from './index';
+import {
+  AnnotationCanvas,
+  createDefaultAnnotationToolState,
+  type AnnotationTool,
+} from '../annotations';
+import {
+  CropOverlay,
+  DOUBLE_TAP_DISAMBIGUATION_MS,
+  ReaderHud,
+  ReaderView,
+  SCROLL_PAGE_GAP_PX,
+  computeAnchoredScrollOffset,
+} from './index';
 
 const SAMPLE_SCORE: ScoreRecord = {
   id: 'score-1',
@@ -58,6 +70,11 @@ function makeFakePdfDoc(pageCount = 3) {
     renderPage: vi.fn(async (p: number) => makeRendered(p)),
     getAutoCrop: vi.fn(async () => ({ x: 0.05, y: 0.05, width: 0.9, height: 0.9 })),
     prefetchAround: vi.fn(),
+    setPinnedPages: vi.fn(),
+    pinPage: vi.fn(),
+    unpinPage: vi.fn(),
+    pinKey: vi.fn(),
+    unpinKey: vi.fn(),
     clearCache: vi.fn(),
     destroy: vi.fn(async () => {}),
   };
@@ -412,5 +429,919 @@ describe('ReaderHud, CropOverlay & ReaderView', () => {
     expect(controlsBar).toBeTruthy();
     expect(transformLayer?.contains(controlsBar)).toBe(false);
     expect(c2.querySelector('.reader-crop-frame.is-cropping')).toBeTruthy();
+  });
+});
+
+function dispatchStageTouch(
+  target: Element | Node | Window | Document,
+  type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+  pointerId: number,
+  clientX: number,
+  clientY: number,
+) {
+  const evt = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    clientX,
+    clientY,
+    button: type === 'pointermove' ? -1 : 0,
+    buttons: type === 'pointerup' || type === 'pointercancel' ? 0 : 1,
+  });
+  Object.defineProperties(evt, {
+    pointerId: { value: pointerId },
+    pointerType: { value: 'touch' },
+    isPrimary: { value: pointerId === 1 },
+    pressure: { value: type === 'pointerup' || type === 'pointercancel' ? 0 : 0.5 },
+  });
+  fireEvent(target, evt);
+}
+
+describe('ReaderView F6 2-finger gestures & AnnotationCanvas stray-dot protection', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    cleanup();
+  });
+
+  it('emits double and triple 2-finger gestures on stage without toggling HUD or turning pages, and respects disabled/modal states', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(tauriApi, 'listBookmarks').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'readPdfBytes').mockResolvedValue(new Uint8Array([1, 2, 3]));
+    vi.spyOn(pdfModule, 'loadPdfDocument').mockResolvedValue(
+      makeFakePdfDoc(3) as unknown as pdfModule.PdfScoreDocument,
+    );
+
+    const onTwoFingerGesture = vi.fn();
+    const onPageChange = vi.fn();
+    const { container, rerender } = render(
+      <I18nProvider language="sv">
+        <ReaderView
+          score={SAMPLE_SCORE}
+          settings={{ ...DEFAULT_APP_SETTINGS, twoFingerGesturesEnabled: true }}
+          onBackToLibrary={vi.fn()}
+          onUpdateScore={vi.fn()}
+          onPageChange={onPageChange}
+          onOpenSettings={vi.fn()}
+          onTwoFingerGesture={onTwoFingerGesture}
+        />
+      </I18nProvider>,
+    );
+
+    await waitFor(() => {
+      expect(onPageChange).toHaveBeenCalledWith(1);
+    });
+
+    vi.useFakeTimers();
+    const stage = container.querySelector('.reader-stage') as HTMLElement;
+
+    const tap2 = () => {
+      dispatchStageTouch(stage, 'pointerdown', 1, 200, 300);
+      vi.advanceTimersByTime(15);
+      dispatchStageTouch(stage, 'pointerdown', 2, 260, 300);
+      vi.advanceTimersByTime(25);
+      dispatchStageTouch(stage, 'pointerup', 1, 200, 300);
+      dispatchStageTouch(stage, 'pointerup', 2, 260, 300);
+    };
+
+    // Double tap
+    tap2();
+    vi.advanceTimersByTime(95);
+    tap2();
+    expect(onTwoFingerGesture).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(DOUBLE_TAP_DISAMBIGUATION_MS + 10);
+    });
+    expect(onTwoFingerGesture).toHaveBeenCalledTimes(1);
+    expect(onTwoFingerGesture).toHaveBeenLastCalledWith('double');
+    expect(container.querySelector('.reader-hud-layer')).toBeNull();
+    expect(onPageChange).toHaveBeenCalledTimes(1);
+
+    // Triple tap emits 'triple' immediately without emitting 'double'
+    onTwoFingerGesture.mockClear();
+    tap2();
+    vi.advanceTimersByTime(95);
+    tap2();
+    vi.advanceTimersByTime(95);
+    tap2();
+    expect(onTwoFingerGesture).toHaveBeenCalledTimes(1);
+    expect(onTwoFingerGesture).toHaveBeenCalledWith('triple');
+    act(() => {
+      vi.advanceTimersByTime(DOUBLE_TAP_DISAMBIGUATION_MS + 50);
+    });
+    expect(onTwoFingerGesture).toHaveBeenCalledTimes(1);
+
+    // Disabled when twoFingerGesturesEnabled = false
+    onTwoFingerGesture.mockClear();
+    rerender(
+      <I18nProvider language="sv">
+        <ReaderView
+          score={SAMPLE_SCORE}
+          settings={{ ...DEFAULT_APP_SETTINGS, twoFingerGesturesEnabled: false }}
+          onBackToLibrary={vi.fn()}
+          onUpdateScore={vi.fn()}
+          onPageChange={onPageChange}
+          onOpenSettings={vi.fn()}
+          onTwoFingerGesture={onTwoFingerGesture}
+        />
+      </I18nProvider>,
+    );
+    tap2();
+    vi.advanceTimersByTime(95);
+    tap2();
+    act(() => {
+      vi.advanceTimersByTime(DOUBLE_TAP_DISAMBIGUATION_MS + 50);
+    });
+    expect(onTwoFingerGesture).not.toHaveBeenCalled();
+
+    // Disabled when modalOpen = true
+    rerender(
+      <I18nProvider language="sv">
+        <ReaderView
+          score={SAMPLE_SCORE}
+          settings={{ ...DEFAULT_APP_SETTINGS, twoFingerGesturesEnabled: true }}
+          modalOpen={true}
+          onBackToLibrary={vi.fn()}
+          onUpdateScore={vi.fn()}
+          onPageChange={onPageChange}
+          onOpenSettings={vi.fn()}
+          onTwoFingerGesture={onTwoFingerGesture}
+        />
+      </I18nProvider>,
+    );
+    tap2();
+    vi.advanceTimersByTime(95);
+    tap2();
+    act(() => {
+      vi.advanceTimersByTime(DOUBLE_TAP_DISAMBIGUATION_MS + 50);
+    });
+    expect(onTwoFingerGesture).not.toHaveBeenCalled();
+  });
+
+  it('prevents stray dots, erasures, selections, and text popovers across all tools during staggered 2-finger taps (including stage-margin 2nd finger)', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(tauriApi, 'listBookmarks').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'readPdfBytes').mockResolvedValue(new Uint8Array([1, 2, 3]));
+    vi.spyOn(pdfModule, 'loadPdfDocument').mockResolvedValue(
+      makeFakePdfDoc(2) as unknown as pdfModule.PdfScoreDocument,
+    );
+
+    const tools: AnnotationTool[] = [
+      'highlighter',
+      'pen',
+      'shape',
+      'stamp',
+      'eraser',
+      'select',
+      'text',
+    ];
+
+    for (const tool of tools) {
+      const onChange = vi.fn();
+      const onTwoFingerGesture = vi.fn();
+      const initialPageAnns = {
+        scoreId: SAMPLE_SCORE.id,
+        pageNum: 1,
+        layers: [{ id: 'default', name: 'Anteckningar', visible: true }],
+        items: [
+          {
+            kind: 'stroke' as const,
+            id: 'existing-1',
+            layerId: 'default',
+            tool: 'pen' as const,
+            points: [
+              { x: 0.4, y: 0.4 },
+              { x: 0.5, y: 0.4 },
+            ],
+            color: '#d64545',
+            width: 0.004,
+            opacity: 1,
+          },
+          {
+            kind: 'text' as const,
+            id: 'existing-text',
+            layerId: 'default',
+            position: { x: 0.4, y: 0.4 },
+            text: 'Forte',
+            fontSize: 0.023,
+            color: '#141416',
+            opacity: 1,
+          },
+        ],
+        updatedAt: '',
+      };
+
+      const { container } = render(
+        <I18nProvider language="sv">
+          <ReaderView
+            score={SAMPLE_SCORE}
+            settings={{ ...DEFAULT_APP_SETTINGS, twoFingerGesturesEnabled: true }}
+            isAnnotating={true}
+            onBackToLibrary={vi.fn()}
+            onUpdateScore={vi.fn()}
+            onOpenSettings={vi.fn()}
+            onTwoFingerGesture={onTwoFingerGesture}
+            renderPageOverlay={(ctx) => (
+              <AnnotationCanvas
+                pageAnnotations={initialPageAnns}
+                onChange={onChange}
+                toolState={{ ...createDefaultAnnotationToolState(), tool }}
+                activeLayerId="default"
+                active={ctx.isAnnotating}
+                showAllAnnotations={ctx.showAnnotations}
+                language="sv"
+                pageWidth={ctx.pageWidth}
+                pageHeight={ctx.pageHeight}
+                multiTouchActiveRef={ctx.multiTouchActiveRef}
+                registerMultiTouchAbort={ctx.registerMultiTouchAbort}
+              />
+            )}
+          />
+        </I18nProvider>,
+      );
+
+      await waitFor(() => {
+        expect(
+          container.querySelector('.notl-sare-annotation-root[data-annotation-active="true"]'),
+        ).toBeTruthy();
+      });
+
+      const stage = container.querySelector('.reader-stage') as HTMLElement;
+      const annRoot = container.querySelector('.notl-sare-annotation-root') as HTMLElement;
+      Object.defineProperty(annRoot, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({
+          left: 0,
+          top: 0,
+          width: 500,
+          height: 707,
+          right: 500,
+          bottom: 707,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }),
+      });
+
+      vi.useFakeTimers();
+      // Pointer 1 lands on annotation canvas directly over existing items (0.4, 0.4) -> (200, 283)
+      dispatchStageTouch(annRoot, 'pointerdown', 1, 200, 283);
+      vi.advanceTimersByTime(22);
+      // No pre-move draft dot/stamp/selection should appear during stagger
+      expect(container.querySelector('.notl-sare-selection-box')).toBeNull();
+      expect(container.querySelector('.notl-sare-text-popover')).toBeNull();
+
+      // Pointer 2 lands on outer .reader-stage margin (bypassing annRoot!)
+      dispatchStageTouch(stage, 'pointerdown', 2, 10, 10);
+      vi.advanceTimersByTime(25);
+      dispatchStageTouch(annRoot, 'pointerup', 1, 200, 283);
+      dispatchStageTouch(stage, 'pointerup', 2, 10, 10);
+
+      // Second 2-finger tap
+      vi.advanceTimersByTime(95);
+      dispatchStageTouch(annRoot, 'pointerdown', 1, 200, 283);
+      vi.advanceTimersByTime(22);
+      dispatchStageTouch(stage, 'pointerdown', 2, 10, 10);
+      vi.advanceTimersByTime(25);
+      dispatchStageTouch(annRoot, 'pointerup', 1, 200, 283);
+      dispatchStageTouch(stage, 'pointerup', 2, 10, 10);
+
+      act(() => {
+        vi.advanceTimersByTime(DOUBLE_TAP_DISAMBIGUATION_MS + 20);
+      });
+
+      expect(onTwoFingerGesture).toHaveBeenCalledWith('double');
+      expect(onChange).not.toHaveBeenCalled();
+      expect(container.querySelector('.notl-sare-selection-box')).toBeNull();
+      expect(container.querySelector('.notl-sare-text-popover')).toBeNull();
+
+      vi.useRealTimers();
+      cleanup();
+    }
+  });
+
+  it('clears selection box on staggered 2-finger tap with 10px Pointer-1 jitter in select and text modes and when switching tool to pen', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(tauriApi, 'listBookmarks').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'readPdfBytes').mockResolvedValue(new Uint8Array([1, 2, 3]));
+    vi.spyOn(pdfModule, 'loadPdfDocument').mockResolvedValue(
+      makeFakePdfDoc(2) as unknown as pdfModule.PdfScoreDocument,
+    );
+
+    const initialPageAnns = {
+      scoreId: SAMPLE_SCORE.id,
+      pageNum: 1,
+      layers: [{ id: 'default', name: 'Anteckningar', visible: true }],
+      items: [
+        {
+          kind: 'stroke' as const,
+          id: 'existing-stroke',
+          layerId: 'default',
+          tool: 'pen' as const,
+          points: [
+            { x: 0.4, y: 0.4 },
+            { x: 0.5, y: 0.4 },
+          ],
+          color: '#d64545',
+          width: 0.004,
+          opacity: 1,
+        },
+        {
+          kind: 'text' as const,
+          id: 'existing-text',
+          layerId: 'default',
+          position: { x: 0.4, y: 0.4 },
+          text: 'Piano',
+          fontSize: 0.023,
+          color: '#141416',
+          opacity: 1,
+        },
+      ],
+      updatedAt: '',
+    };
+
+    for (const startTool of ['select', 'text'] as const) {
+      const onChange = vi.fn();
+      const onTwoFingerGesture = vi.fn();
+      let currentTool: AnnotationTool = startTool;
+
+      const { container, rerender } = render(
+        <I18nProvider language="sv">
+          <ReaderView
+            score={SAMPLE_SCORE}
+            settings={{ ...DEFAULT_APP_SETTINGS, twoFingerGesturesEnabled: true }}
+            isAnnotating={true}
+            onBackToLibrary={vi.fn()}
+            onUpdateScore={vi.fn()}
+            onOpenSettings={vi.fn()}
+            onTwoFingerGesture={(gesture) => {
+              onTwoFingerGesture(gesture);
+              if (gesture === 'double') {
+                currentTool = 'pen';
+              }
+            }}
+            renderPageOverlay={(ctx) => (
+              <AnnotationCanvas
+                pageAnnotations={initialPageAnns}
+                onChange={onChange}
+                toolState={{ ...createDefaultAnnotationToolState(), tool: currentTool }}
+                activeLayerId="default"
+                active={ctx.isAnnotating}
+                showAllAnnotations={ctx.showAnnotations}
+                language="sv"
+                pageWidth={ctx.pageWidth}
+                pageHeight={ctx.pageHeight}
+                multiTouchActiveRef={ctx.multiTouchActiveRef}
+                registerMultiTouchAbort={ctx.registerMultiTouchAbort}
+              />
+            )}
+          />
+        </I18nProvider>,
+      );
+
+      await waitFor(() => {
+        expect(
+          container.querySelector('.notl-sare-annotation-root[data-annotation-active="true"]'),
+        ).toBeTruthy();
+      });
+
+      const stage = container.querySelector('.reader-stage') as HTMLElement;
+      const annRoot = container.querySelector('.notl-sare-annotation-root') as HTMLElement;
+      Object.defineProperty(annRoot, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({
+          left: 0,
+          top: 0,
+          width: 500,
+          height: 707,
+          right: 500,
+          bottom: 707,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }),
+      });
+
+      vi.useFakeTimers();
+
+      // Tap 1: Pointer 1 lands on existing item, jitters 10px at 20ms before Pointer 2 lands at 40ms
+      dispatchStageTouch(annRoot, 'pointerdown', 1, 200, 283);
+      vi.advanceTimersByTime(20);
+      dispatchStageTouch(annRoot, 'pointermove', 1, 210, 283);
+      vi.advanceTimersByTime(20);
+      dispatchStageTouch(stage, 'pointerdown', 2, 260, 283);
+      expect(container.querySelector('.notl-sare-selection-box')).toBeNull();
+      vi.advanceTimersByTime(25);
+      dispatchStageTouch(annRoot, 'pointerup', 1, 210, 283);
+      dispatchStageTouch(stage, 'pointerup', 2, 260, 283);
+      expect(container.querySelector('.notl-sare-selection-box')).toBeNull();
+
+      // Tap 2: complete 2-finger double-tap to switch to 'pen'
+      vi.advanceTimersByTime(95);
+      dispatchStageTouch(annRoot, 'pointerdown', 1, 200, 283);
+      vi.advanceTimersByTime(20);
+      dispatchStageTouch(annRoot, 'pointermove', 1, 210, 283);
+      vi.advanceTimersByTime(20);
+      dispatchStageTouch(stage, 'pointerdown', 2, 260, 283);
+      vi.advanceTimersByTime(25);
+      dispatchStageTouch(annRoot, 'pointerup', 1, 210, 283);
+      dispatchStageTouch(stage, 'pointerup', 2, 260, 283);
+
+      act(() => {
+        vi.advanceTimersByTime(DOUBLE_TAP_DISAMBIGUATION_MS + 20);
+      });
+
+      expect(onTwoFingerGesture).toHaveBeenCalledWith('double');
+      rerender(
+        <I18nProvider language="sv">
+          <ReaderView
+            score={SAMPLE_SCORE}
+            settings={{ ...DEFAULT_APP_SETTINGS, twoFingerGesturesEnabled: true }}
+            isAnnotating={true}
+            onBackToLibrary={vi.fn()}
+            onUpdateScore={vi.fn()}
+            onOpenSettings={vi.fn()}
+            onTwoFingerGesture={onTwoFingerGesture}
+            renderPageOverlay={(ctx) => (
+              <AnnotationCanvas
+                pageAnnotations={initialPageAnns}
+                onChange={onChange}
+                toolState={{ ...createDefaultAnnotationToolState(), tool: currentTool }}
+                activeLayerId="default"
+                active={ctx.isAnnotating}
+                showAllAnnotations={ctx.showAnnotations}
+                language="sv"
+                pageWidth={ctx.pageWidth}
+                pageHeight={ctx.pageHeight}
+                multiTouchActiveRef={ctx.multiTouchActiveRef}
+                registerMultiTouchAbort={ctx.registerMultiTouchAbort}
+              />
+            )}
+          />
+        </I18nProvider>,
+      );
+
+      expect(onChange).not.toHaveBeenCalled();
+      expect(container.querySelector('.notl-sare-selection-box')).toBeNull();
+      expect(container.querySelector('.notl-sare-text-popover')).toBeNull();
+
+      vi.useRealTimers();
+      cleanup();
+    }
+  });
+});
+
+describe('ReaderView F7 continuous vertical & horizontal scroll modes', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    cleanup();
+  });
+
+  it('renders all pages 1..N in scroll flow, caps setPinnedPages <= 6 on 12-page PDF, and does not render off-screen pages at scrollTop=0', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(tauriApi, 'listBookmarks').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'readPdfBytes').mockResolvedValue(new Uint8Array([1, 2, 3]));
+    const fakeDoc = makeFakePdfDoc(12);
+    vi.spyOn(pdfModule, 'loadPdfDocument').mockResolvedValue(
+      fakeDoc as unknown as pdfModule.PdfScoreDocument,
+    );
+
+    const { container } = render(
+      <I18nProvider language="sv">
+        <ReaderView
+          score={{ ...SAMPLE_SCORE, pageCount: 12 }}
+          settings={{ ...DEFAULT_APP_SETTINGS, readingMode: 'vertical' }}
+          onBackToLibrary={vi.fn()}
+          onUpdateScore={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    await waitFor(() => {
+      expect(container.querySelectorAll('[data-page-num]').length).toBe(12);
+    });
+
+    const scrollContainer = container.querySelector('.reader-scroll-container') as HTMLElement;
+    const flow = container.querySelector('.reader-scroll-flow') as HTMLElement;
+    expect(scrollContainer).toBeTruthy();
+    expect(flow.style.flexDirection).toBe('column');
+    expect(flow.style.gap).toBe(`${SCROLL_PAGE_GAP_PX}px`);
+
+    expect(fakeDoc.setPinnedPages).toHaveBeenCalled();
+    const lastPinnedArg =
+      fakeDoc.setPinnedPages.mock.calls[fakeDoc.setPinnedPages.mock.calls.length - 1][0];
+    expect(lastPinnedArg.length).toBeLessThanOrEqual(6);
+
+    const renderedPageNums = fakeDoc.renderPage.mock.calls.map((c) => c[0]);
+    expect(renderedPageNums).toContain(1);
+    expect(renderedPageNums).not.toContain(12);
+  });
+
+  it('maps vertical mouse wheel to scrollLeft in horizontal mode without zooming, and zooms on Ctrl+wheel', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(tauriApi, 'listBookmarks').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'readPdfBytes').mockResolvedValue(new Uint8Array([1, 2, 3]));
+    vi.spyOn(pdfModule, 'loadPdfDocument').mockResolvedValue(
+      makeFakePdfDoc(4) as unknown as pdfModule.PdfScoreDocument,
+    );
+
+    const { container } = render(
+      <I18nProvider language="sv">
+        <ReaderView
+          score={{ ...SAMPLE_SCORE, pageCount: 4 }}
+          settings={{ ...DEFAULT_APP_SETTINGS, readingMode: 'horizontal' }}
+          onBackToLibrary={vi.fn()}
+          onUpdateScore={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    await waitFor(() => {
+      expect(container.querySelectorAll('[data-page-num]').length).toBe(4);
+    });
+
+    const stage = container.querySelector('.reader-stage') as HTMLElement;
+    const scrollContainer = container.querySelector('.reader-scroll-container') as HTMLElement;
+    const flow = container.querySelector('.reader-scroll-flow') as HTMLElement;
+    expect(flow.style.flexDirection).toBe('row');
+
+    let left = 0;
+    Object.defineProperty(scrollContainer, 'scrollLeft', {
+      configurable: true,
+      get: () => left,
+      set: (v: number) => {
+        left = Math.max(0, v);
+      },
+    });
+
+    // Standard wheel scrolls horizontally and does NOT zoom
+    fireEvent.wheel(scrollContainer, { deltaY: 220, deltaX: 0, ctrlKey: false });
+    expect(left).toBe(220);
+    expect(Number(scrollContainer.getAttribute('data-zoom-scale'))).toBe(1);
+
+    // Ctrl+wheel zooms in
+    fireEvent.wheel(stage, { deltaY: -120, ctrlKey: true });
+    expect(Number(scrollContainer.getAttribute('data-zoom-scale'))).toBeGreaterThan(1.05);
+  });
+
+  it('disables half-page/edge-tap turns, toggles HUD on single tap, keeps ReaderHud clean of scroll button, and debounces lastPage with flush on unmount', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(tauriApi, 'listBookmarks').mockResolvedValue([
+      {
+        id: 'bm-1',
+        scoreId: SAMPLE_SCORE.id,
+        pageNum: 4,
+        label: 'Slut',
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+    ]);
+    vi.spyOn(tauriApi, 'readPdfBytes').mockResolvedValue(new Uint8Array([1, 2, 3]));
+    vi.spyOn(pdfModule, 'loadPdfDocument').mockResolvedValue(
+      makeFakePdfDoc(4) as unknown as pdfModule.PdfScoreDocument,
+    );
+
+    const onUpdateScore = vi.fn();
+    const { container, unmount } = render(
+      <I18nProvider language="sv">
+        <ReaderView
+          score={{ ...SAMPLE_SCORE, pageCount: 4 }}
+          settings={{
+            ...DEFAULT_APP_SETTINGS,
+            readingMode: 'vertical',
+            tapZonesEnabled: true,
+            halfPageModeDefault: true,
+          }}
+          onBackToLibrary={vi.fn()}
+          onUpdateScore={onUpdateScore}
+          onOpenSettings={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    await waitFor(() => {
+      expect(container.querySelectorAll('[data-page-num]').length).toBe(4);
+    });
+
+    const stage = container.querySelector('.reader-stage') as HTMLElement;
+    const scrollContainer = container.querySelector('.reader-scroll-container') as HTMLElement;
+
+    // Edge tap toggles HUD without entering half-split or turning page
+    dispatchStageTouch(stage, 'pointerdown', 1, 20, 400);
+    dispatchStageTouch(stage, 'pointerup', 1, 20, 400);
+    expect(container.querySelector('.reader-half-split')).toBeNull();
+    expect(screen.getByText('Sida 1 av 4')).toBeTruthy();
+
+    // ReaderHud has NO scroll toggle button and disables Halvsidesskift
+    const hudLayer = container.querySelector('.reader-hud-layer')!;
+    const hudButtons = Array.from(hudLayer.querySelectorAll('button'));
+    expect(
+      hudButtons.filter((b) =>
+        /skroll|scroll|vertikal|vertical|horisontell|horizontal|läsläge|reading mode/i.test(
+          `${b.textContent || ''} ${b.getAttribute('aria-label') || ''}`,
+        ),
+      ),
+    ).toHaveLength(0);
+    const halfPageBtn = screen.getByText('Halvsidesskift').closest('button')!;
+    expect(halfPageBtn.disabled).toBe(true);
+
+    // Scrubber jump to page 3
+    fireEvent.change(screen.getByLabelText('Sidväljare'), { target: { value: '3' } });
+    expect(screen.getByText('Sida 3 av 4')).toBeTruthy();
+
+    // Bookmark jump to page 4
+    fireEvent.click(screen.getByLabelText('Bokmärken'));
+    await waitFor(() => expect(screen.getByText('Slut')).toBeTruthy());
+    fireEvent.click(screen.getByText('Slut'));
+    expect(screen.getByText('Sida 4 av 4')).toBeTruthy();
+
+    // Scroll to page 2 -> updates indicator immediately, debounces lastPage, flushes on unmount
+    const frames = Array.from(container.querySelectorAll('[data-page-num]')) as HTMLElement[];
+    const frameH = parseFloat(frames[0].style.height || '') || 1104;
+    let top = 0;
+    Object.defineProperty(scrollContainer, 'clientHeight', { configurable: true, get: () => 1160 });
+    Object.defineProperty(scrollContainer, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: (v: number) => {
+        top = Math.max(0, v);
+      },
+    });
+    onUpdateScore.mockClear();
+
+    vi.useFakeTimers();
+    scrollContainer.scrollTop = frameH + SCROLL_PAGE_GAP_PX + 100;
+    fireEvent.scroll(scrollContainer);
+    expect(screen.getByText('Sida 2 av 4')).toBeTruthy();
+    expect(onUpdateScore).not.toHaveBeenCalled();
+
+    // Unmount before 400ms elapses -> flushes pending lastPage: 2
+    unmount();
+    expect(onUpdateScore).toHaveBeenCalledWith(SAMPLE_SCORE.id, { lastPage: 2 });
+  });
+
+  it('resets perpendicular scroll axis when switching readingMode between vertical and horizontal', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(tauriApi, 'listBookmarks').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'readPdfBytes').mockResolvedValue(new Uint8Array([1, 2, 3]));
+    vi.spyOn(pdfModule, 'loadPdfDocument').mockResolvedValue(
+      makeFakePdfDoc(4) as unknown as pdfModule.PdfScoreDocument,
+    );
+
+    const { container, rerender } = render(
+      <I18nProvider language="sv">
+        <ReaderView
+          score={{ ...SAMPLE_SCORE, pageCount: 4 }}
+          settings={{ ...DEFAULT_APP_SETTINGS, readingMode: 'vertical' }}
+          onBackToLibrary={vi.fn()}
+          onUpdateScore={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    await waitFor(() => {
+      expect(container.querySelectorAll('[data-page-num]').length).toBe(4);
+    });
+
+    const scrollContainer = container.querySelector('.reader-scroll-container') as HTMLElement;
+    let top = 1600;
+    let left = 0;
+    Object.defineProperty(scrollContainer, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: (v: number) => {
+        top = Math.max(0, v);
+      },
+    });
+    Object.defineProperty(scrollContainer, 'scrollLeft', {
+      configurable: true,
+      get: () => left,
+      set: (v: number) => {
+        left = Math.max(0, v);
+      },
+    });
+
+    // Switch vertical (scrollTop = 1600) -> horizontal: scrollTop must reset to 0
+    rerender(
+      <I18nProvider language="sv">
+        <ReaderView
+          score={{ ...SAMPLE_SCORE, pageCount: 4 }}
+          settings={{ ...DEFAULT_APP_SETTINGS, readingMode: 'horizontal' }}
+          onBackToLibrary={vi.fn()}
+          onUpdateScore={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    expect(scrollContainer.scrollTop).toBe(0);
+
+    // Switch horizontal (scrollLeft = 1200) -> vertical: scrollLeft must reset to 0
+    left = 1200;
+    rerender(
+      <I18nProvider language="sv">
+        <ReaderView
+          score={{ ...SAMPLE_SCORE, pageCount: 4 }}
+          settings={{ ...DEFAULT_APP_SETTINGS, readingMode: 'vertical' }}
+          onBackToLibrary={vi.fn()}
+          onUpdateScore={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    expect(scrollContainer.scrollLeft).toBe(0);
+  });
+
+  it('clears non-text selection box immediately when switching from select to text tool', () => {
+    const pageAnns = {
+      scoreId: SAMPLE_SCORE.id,
+      pageNum: 1,
+      layers: [{ id: 'default', name: 'Anteckningar', visible: true }],
+      items: [
+        {
+          kind: 'stroke' as const,
+          id: 'stroke-select-1',
+          layerId: 'default',
+          tool: 'pen' as const,
+          points: [
+            { x: 0.4, y: 0.4 },
+            { x: 0.5, y: 0.4 },
+          ],
+          color: '#d64545',
+          width: 0.004,
+          opacity: 1,
+        },
+      ],
+      updatedAt: '',
+    };
+
+    const { container, rerender } = render(
+      <AnnotationCanvas
+        pageAnnotations={pageAnns}
+        onChange={vi.fn()}
+        toolState={{ ...createDefaultAnnotationToolState(), tool: 'select' }}
+        activeLayerId="default"
+        active={true}
+        showAllAnnotations={true}
+        language="sv"
+        pageWidth={500}
+        pageHeight={707}
+      />,
+    );
+
+    const annRoot = container.querySelector('.notl-sare-annotation-root') as HTMLElement;
+    Object.defineProperty(annRoot, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({
+        left: 0,
+        top: 0,
+        width: 500,
+        height: 707,
+        right: 500,
+        bottom: 707,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+
+    // Select the stroke in 'select' mode
+    dispatchStageTouch(annRoot, 'pointerdown', 1, 225, 283);
+    dispatchStageTouch(annRoot, 'pointerup', 1, 225, 283);
+    expect(container.querySelectorAll('.notl-sare-selection-box')).toHaveLength(1);
+
+    // Switch to 'text' mode -> non-text selection box must clear immediately
+    rerender(
+      <AnnotationCanvas
+        pageAnnotations={pageAnns}
+        onChange={vi.fn()}
+        toolState={{ ...createDefaultAnnotationToolState(), tool: 'text' }}
+        activeLayerId="default"
+        active={true}
+        showAllAnnotations={true}
+        language="sv"
+        pageWidth={500}
+        pageHeight={707}
+      />,
+    );
+    expect(container.querySelectorAll('.notl-sare-selection-box')).toHaveLength(0);
+
+    // Switching back to 'select' must keep selection cleared
+    rerender(
+      <AnnotationCanvas
+        pageAnnotations={pageAnns}
+        onChange={vi.fn()}
+        toolState={{ ...createDefaultAnnotationToolState(), tool: 'select' }}
+        activeLayerId="default"
+        active={true}
+        showAllAnnotations={true}
+        language="sv"
+        pageWidth={500}
+        pageHeight={707}
+      />,
+    );
+    expect(container.querySelectorAll('.notl-sare-selection-box')).toHaveLength(0);
+  });
+
+  it('anchors rapid synchronous Ctrl+wheel burst without intermediate drift', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(tauriApi, 'listBookmarks').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'readPdfBytes').mockResolvedValue(new Uint8Array([1, 2, 3]));
+    vi.spyOn(pdfModule, 'loadPdfDocument').mockResolvedValue(
+      makeFakePdfDoc(4) as unknown as pdfModule.PdfScoreDocument,
+    );
+
+    const { container } = render(
+      <I18nProvider language="sv">
+        <ReaderView
+          score={{ ...SAMPLE_SCORE, pageCount: 4 }}
+          settings={{ ...DEFAULT_APP_SETTINGS, readingMode: 'vertical' }}
+          onBackToLibrary={vi.fn()}
+          onUpdateScore={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    await waitFor(() => {
+      expect(container.querySelectorAll('[data-page-num]').length).toBe(4);
+    });
+
+    const stage = container.querySelector('.reader-stage') as HTMLElement;
+    const scrollContainer = container.querySelector('.reader-scroll-container') as HTMLElement;
+    Object.defineProperty(scrollContainer, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({
+        left: 0,
+        top: 0,
+        width: 780,
+        height: 1160,
+        right: 780,
+        bottom: 1160,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+    Object.defineProperty(scrollContainer, 'clientWidth', { configurable: true, get: () => 780 });
+    Object.defineProperty(scrollContainer, 'clientHeight', { configurable: true, get: () => 1160 });
+
+    let left = 200;
+    let top = 300;
+    Object.defineProperty(scrollContainer, 'scrollLeft', {
+      configurable: true,
+      get: () => left,
+      set: (v: number) => {
+        left = Math.max(0, v);
+      },
+    });
+    Object.defineProperty(scrollContainer, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: (v: number) => {
+        top = Math.max(0, v);
+      },
+    });
+
+    act(() => {
+      for (let i = 0; i < 3; i += 1) {
+        stage.dispatchEvent(
+          new WheelEvent('wheel', {
+            bubbles: true,
+            cancelable: true,
+            ctrlKey: true,
+            deltaY: -100,
+            clientX: 400,
+            clientY: 500,
+          }),
+        );
+      }
+    });
+
+    const finalScale = Math.pow(1.12, 3);
+    const expectedLeft = computeAnchoredScrollOffset(200, 400, 1, finalScale);
+    const expectedTop = computeAnchoredScrollOffset(300, 500, 1, finalScale);
+
+    expect(Number(scrollContainer.getAttribute('data-zoom-scale'))).toBeCloseTo(finalScale, 5);
+    expect(Math.abs(scrollContainer.scrollLeft - expectedLeft)).toBeLessThan(1);
+    expect(Math.abs(scrollContainer.scrollTop - expectedTop)).toBeLessThan(1);
   });
 });

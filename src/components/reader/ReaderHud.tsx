@@ -156,6 +156,8 @@ export function ReaderHud({
       ? formatPitchLabel(savedPitchNotes, language, settings.noteNaming)
       : '';
 
+  const isScrollMode = settings.readingMode !== 'page';
+
   const cropLabel =
     cropMode === 'auto'
       ? t.reader.cropAuto
@@ -407,9 +409,10 @@ export function ReaderHud({
 
             <button
               type="button"
-              className={`hud-btn ${halfPageMode ? 'is-active' : ''}`}
+              className={`hud-btn ${!isScrollMode && halfPageMode ? 'is-active' : ''}`}
+              disabled={isScrollMode}
               onClick={onToggleHalfPageMode}
-              aria-pressed={halfPageMode}
+              aria-pressed={!isScrollMode && halfPageMode}
             >
               <Rows2 size={17} />
               <span>{t.reader.halfPageTurn}</span>

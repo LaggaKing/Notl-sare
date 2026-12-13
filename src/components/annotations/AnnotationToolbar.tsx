@@ -29,6 +29,7 @@ import {
   HIGHLIGHTER_COLOR_PRESETS,
   PEN_COLOR_PRESETS,
   STAMP_COLOR_PRESETS,
+  clampToolOpacity,
   type AnnotationToolState,
 } from './geometry';
 import {
@@ -279,6 +280,41 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
     </div>
   );
 
+  const renderOpacityControl = (
+    toolKey: 'highlighter' | 'pen' | 'shape' | 'stamp' | 'text',
+    opacityValue: number | undefined,
+    fallbackOpacity: number,
+    onChangeOpacity: (nextOpacity: number) => void
+  ) => {
+    const clamped = clampToolOpacity(opacityValue, fallbackOpacity);
+    const percent = Math.round(clamped * 100);
+    const sliderId = `notl-sare-opacity-${toolKey}`;
+    return (
+      <div className="notl-sare-ann-group notl-sare-opacity-control">
+        <label htmlFor={sliderId} className="notl-sare-opacity-label">
+          {t.opacity.label}
+        </label>
+        <input
+          id={sliderId}
+          type="range"
+          className="notl-sare-opacity-slider"
+          min={10}
+          max={100}
+          step={1}
+          value={percent}
+          aria-label={`${t.opacity.label}: ${t.tools[toolKey]}`}
+          aria-valuetext={`${percent}%`}
+          onChange={(e) =>
+            onChangeOpacity(
+              clampToolOpacity(Number(e.target.value) / 100, fallbackOpacity)
+            )
+          }
+        />
+        <span className="notl-sare-opacity-value">{percent}%</span>
+      </div>
+    );
+  };
+
   const renderSubRow = () => {
     switch (toolState.tool) {
       case 'highlighter':
@@ -295,6 +331,14 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
             {renderSizeButtons(toolState.highlighterSize, (sz) =>
               onToolStateChange({ ...toolState, highlighterSize: sz })
             )}
+            <div className="notl-sare-ann-divider" />
+            {renderOpacityControl(
+              'highlighter',
+              toolState.highlighterOpacity,
+              0.48,
+              (opacity) =>
+                onToolStateChange({ ...toolState, highlighterOpacity: opacity })
+            )}
           </div>
         );
 
@@ -310,6 +354,10 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
             <div className="notl-sare-ann-divider" />
             {renderSizeButtons(toolState.penSize, (sz) =>
               onToolStateChange({ ...toolState, penSize: sz })
+            )}
+            <div className="notl-sare-ann-divider" />
+            {renderOpacityControl('pen', toolState.penOpacity, 1, (opacity) =>
+              onToolStateChange({ ...toolState, penOpacity: opacity })
             )}
           </div>
         );
@@ -349,6 +397,10 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
             {renderSizeButtons(toolState.shapeSize, (sz) =>
               onToolStateChange({ ...toolState, shapeSize: sz })
             )}
+            <div className="notl-sare-ann-divider" />
+            {renderOpacityControl('shape', toolState.shapeOpacity, 1, (opacity) =>
+              onToolStateChange({ ...toolState, shapeOpacity: opacity })
+            )}
           </div>
         );
 
@@ -377,6 +429,10 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
             {renderSizeButtons(toolState.stampSize, (sz) =>
               onToolStateChange({ ...toolState, stampSize: sz })
             )}
+            <div className="notl-sare-ann-divider" />
+            {renderOpacityControl('stamp', toolState.stampOpacity, 1, (opacity) =>
+              onToolStateChange({ ...toolState, stampOpacity: opacity })
+            )}
           </div>
         );
 
@@ -394,6 +450,10 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
               <div className="notl-sare-ann-divider" />
               {renderSizeButtons(toolState.textSize, (sz) =>
                 onToolStateChange({ ...toolState, textSize: sz })
+              )}
+              <div className="notl-sare-ann-divider" />
+              {renderOpacityControl('text', toolState.textOpacity, 1, (opacity) =>
+                onToolStateChange({ ...toolState, textOpacity: opacity })
               )}
             </div>
           </div>

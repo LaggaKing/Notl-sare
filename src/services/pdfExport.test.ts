@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { PDFDocument, PDFRawStream, decodePDFRawStream, degrees } from 'pdf-lib';
-import type { PageAnnotations } from '../types';
+import {
+  PDFDict,
+  PDFDocument,
+  PDFName,
+  PDFNumber,
+  PDFRawStream,
+  decodePDFRawStream,
+  degrees,
+} from 'pdf-lib';
+import type { AnnotationItem, PageAnnotations } from '../types';
 import {
   EncryptedPdfError,
   exportAnnotatedPdf,
@@ -136,5 +144,322 @@ describe('pdfExport coordinate rotation & encryption handling', () => {
 
     const fakeHuge = { byteLength: MAX_PDF_BYTES + 1 } as unknown as Uint8Array;
     await expect(exportAnnotatedPdf(fakeHuge, [])).rejects.toThrow(/200 MB/);
+  });
+});
+
+interface ExtGStateSnapshot {
+  ca?: number;
+  CA?: number;
+  BM?: string;
+}
+
+async function exportSingleItemAndReadExtGStates(
+  item: AnnotationItem,
+): Promise<ExtGStateSnapshot[]> {
+  const doc = await PDFDocument.create();
+  doc.addPage([400, 600]);
+  const originalBytes = await doc.save();
+
+  const exportedBytes = await exportAnnotatedPdf(originalBytes, [
+    {
+      scoreId: 'extgstate-check',
+      pageNum: 1,
+      layers: [{ id: 'default', name: 'Anteckningar', visible: true }],
+      items: [item],
+      updatedAt: '',
+    },
+  ]);
+
+  const reloaded = await PDFDocument.load(exportedBytes);
+  const extGState = reloaded
+    .getPage(0)
+    .node.Resources()
+    ?.lookupMaybe(PDFName.of('ExtGState'), PDFDict);
+  if (!extGState) return [];
+
+  return extGState.entries().map(([, ref]) => {
+    const dict = reloaded.context.lookup(ref, PDFDict);
+    const caObj = dict.get(PDFName.of('ca'));
+    const CAObj = dict.get(PDFName.of('CA'));
+    const bmObj = dict.get(PDFName.of('BM'));
+    return {
+      ...(caObj instanceof PDFNumber ? { ca: caObj.asNumber() } : {}),
+      ...(CAObj instanceof PDFNumber ? { CA: CAObj.asNumber() } : {}),
+      ...(bmObj ? { BM: bmObj.toString() } : {}),
+    };
+  });
+}
+
+describe('F5: pdfExport per-item opacity and ExtGState verification', () => {
+  it('applies legacy defaults (0.48 highlighter / 1 pen), explicit 0, NaN fallback, clamping, and rgba alpha scaling on strokes', async () => {
+    const legacyHl = await exportSingleItemAndReadExtGStates({
+      kind: 'stroke',
+      id: 'hl-legacy',
+      layerId: 'default',
+      tool: 'highlighter',
+      points: [
+        { x: 0.1, y: 0.2 },
+        { x: 0.8, y: 0.2 },
+      ],
+      color: '#f7c948',
+      width: 0.024,
+    });
+    expect(legacyHl).toHaveLength(1);
+    expect(legacyHl[0].CA).toBeCloseTo(0.48, 4);
+    expect(legacyHl[0].BM).toBe('/Multiply');
+
+    const nanHl = await exportSingleItemAndReadExtGStates({
+      kind: 'stroke',
+      id: 'hl-nan',
+      layerId: 'default',
+      tool: 'highlighter',
+      points: [
+        { x: 0.1, y: 0.2 },
+        { x: 0.8, y: 0.2 },
+      ],
+      color: '#f7c948',
+      width: 0.024,
+      opacity: Number.NaN,
+    });
+    expect(nanHl[0].CA).toBeCloseTo(0.48, 4);
+
+    const zeroPen = await exportSingleItemAndReadExtGStates({
+      kind: 'stroke',
+      id: 'pen-zero',
+      layerId: 'default',
+      tool: 'pen',
+      points: [
+        { x: 0.1, y: 0.3 },
+        { x: 0.6, y: 0.3 },
+      ],
+      color: '#d64545',
+      width: 0.004,
+      opacity: 0,
+    });
+    expect(zeroPen[0].CA).toBe(0);
+
+    const clampedHighPen = await exportSingleItemAndReadExtGStates({
+      kind: 'stroke',
+      id: 'pen-high',
+      layerId: 'default',
+      tool: 'pen',
+      points: [
+        { x: 0.1, y: 0.4 },
+        { x: 0.6, y: 0.4 },
+      ],
+      color: '#d64545',
+      width: 0.004,
+      opacity: 2.5,
+    });
+    expect(clampedHighPen[0].CA).toBe(1);
+
+    const clampedLowPen = await exportSingleItemAndReadExtGStates({
+      kind: 'stroke',
+      id: 'pen-low',
+      layerId: 'default',
+      tool: 'pen',
+      points: [
+        { x: 0.1, y: 0.45 },
+        { x: 0.6, y: 0.45 },
+      ],
+      color: '#d64545',
+      width: 0.004,
+      opacity: -0.5,
+    });
+    expect(clampedLowPen[0].CA).toBe(0);
+
+    const rgbaScaledPen = await exportSingleItemAndReadExtGStates({
+      kind: 'stroke',
+      id: 'pen-rgba',
+      layerId: 'default',
+      tool: 'pen',
+      points: [
+        { x: 0.1, y: 0.5 },
+        { x: 0.6, y: 0.5 },
+      ],
+      color: 'rgba(214, 69, 69, 0.5)',
+      width: 0.004,
+      opacity: 0.5,
+    });
+    expect(rgbaScaledPen[0].CA).toBeCloseTo(0.25, 4);
+  });
+
+  it('writes CA ExtGState opacity across all 5 shape types (line, bracket, circle, oval, slur)', async () => {
+    const shapes: Array<{ item: AnnotationItem; expectedCA: number }> = [
+      {
+        item: {
+          kind: 'shape',
+          id: 'sh-line',
+          layerId: 'default',
+          shapeType: 'line',
+          start: { x: 0.1, y: 0.2 },
+          end: { x: 0.5, y: 0.2 },
+          color: '#2563eb',
+          width: 0.004,
+          opacity: 0.25,
+        },
+        expectedCA: 0.25,
+      },
+      {
+        item: {
+          kind: 'shape',
+          id: 'sh-bracket',
+          layerId: 'default',
+          shapeType: 'bracket',
+          start: { x: 0.1, y: 0.3 },
+          end: { x: 0.15, y: 0.5 },
+          color: '#2563eb',
+          width: 0.004,
+          opacity: 0.35,
+        },
+        expectedCA: 0.35,
+      },
+      {
+        item: {
+          kind: 'shape',
+          id: 'sh-circle',
+          layerId: 'default',
+          shapeType: 'circle',
+          start: { x: 0.5, y: 0.5 },
+          end: { x: 0.65, y: 0.5 },
+          color: '#2563eb',
+          width: 0.004,
+          opacity: 0.45,
+        },
+        expectedCA: 0.45,
+      },
+      {
+        item: {
+          kind: 'shape',
+          id: 'sh-oval',
+          layerId: 'default',
+          shapeType: 'oval',
+          start: { x: 0.3, y: 0.3 },
+          end: { x: 0.7, y: 0.5 },
+          color: '#2563eb',
+          width: 0.004,
+          opacity: 0.55,
+        },
+        expectedCA: 0.55,
+      },
+      {
+        item: {
+          kind: 'shape',
+          id: 'sh-slur',
+          layerId: 'default',
+          shapeType: 'slur',
+          start: { x: 0.2, y: 0.6 },
+          end: { x: 0.8, y: 0.6 },
+          color: '#2563eb',
+          width: 0.004,
+          opacity: 0.65,
+        },
+        expectedCA: 0.65,
+      },
+    ];
+
+    for (const { item, expectedCA } of shapes) {
+      const states = await exportSingleItemAndReadExtGStates(item);
+      expect(states.length).toBeGreaterThanOrEqual(1);
+      expect(states[0].CA).toBeCloseTo(expectedCA, 4);
+    }
+
+    const legacyCircle = await exportSingleItemAndReadExtGStates({
+      kind: 'shape',
+      id: 'sh-circle-legacy',
+      layerId: 'default',
+      shapeType: 'circle',
+      start: { x: 0.5, y: 0.5 },
+      end: { x: 0.6, y: 0.5 },
+      color: '#2563eb',
+      width: 0.004,
+    });
+    expect(legacyCircle[0].CA).toBe(1);
+  });
+
+  it('writes ca vs CA ExtGState opacity for filled, stroked, and text stamps', async () => {
+    const filledBreath = await exportSingleItemAndReadExtGStates({
+      kind: 'stamp',
+      id: 'st-breath',
+      layerId: 'default',
+      stampType: 'breath',
+      position: { x: 0.5, y: 0.5 },
+      scale: 1,
+      color: '#141416',
+      opacity: 0.4,
+    });
+    expect(filledBreath[0].ca).toBeCloseTo(0.4, 4);
+    expect(filledBreath[0].CA).toBeUndefined();
+
+    const strokedCaesura = await exportSingleItemAndReadExtGStates({
+      kind: 'stamp',
+      id: 'st-caesura',
+      layerId: 'default',
+      stampType: 'caesura',
+      position: { x: 0.5, y: 0.5 },
+      scale: 1,
+      color: '#141416',
+      opacity: 0.4,
+    });
+    expect(strokedCaesura[0].CA).toBeCloseTo(0.4, 4);
+    expect(strokedCaesura[0].ca).toBeUndefined();
+
+    const textMf = await exportSingleItemAndReadExtGStates({
+      kind: 'stamp',
+      id: 'st-mf',
+      layerId: 'default',
+      stampType: 'mf',
+      position: { x: 0.5, y: 0.5 },
+      scale: 1,
+      color: '#141416',
+      opacity: 0.4,
+    });
+    expect(textMf[0].ca).toBeCloseTo(0.4, 4);
+  });
+
+  it('scales text annotation background, border, and glyph opacity accurately including explicit 0', async () => {
+    const plainText = await exportSingleItemAndReadExtGStates({
+      kind: 'text',
+      id: 'tx-plain',
+      layerId: 'default',
+      position: { x: 0.2, y: 0.3 },
+      text: 'Cresc.',
+      fontSize: 0.025,
+      color: '#141416',
+      opacity: 0.5,
+    });
+    expect(plainText).toHaveLength(1);
+    expect(plainText[0].ca).toBeCloseTo(0.5, 4);
+
+    const boxedText = await exportSingleItemAndReadExtGStates({
+      kind: 'text',
+      id: 'tx-boxed',
+      layerId: 'default',
+      position: { x: 0.2, y: 0.3 },
+      text: 'Andas!',
+      fontSize: 0.025,
+      color: '#141416',
+      bgColor: '#fcfbf7',
+      opacity: 0.5,
+    });
+    expect(boxedText).toHaveLength(2);
+    expect(boxedText[0].ca).toBeCloseTo(0.45, 4);
+    expect(boxedText[0].CA).toBeCloseTo(0.11, 4);
+    expect(boxedText[1].ca).toBeCloseTo(0.5, 4);
+
+    const zeroBoxedText = await exportSingleItemAndReadExtGStates({
+      kind: 'text',
+      id: 'tx-zero',
+      layerId: 'default',
+      position: { x: 0.2, y: 0.3 },
+      text: 'Silent',
+      fontSize: 0.025,
+      color: '#141416',
+      bgColor: '#fcfbf7',
+      opacity: 0,
+    });
+    expect(zeroBoxedText[0].ca).toBe(0);
+    expect(zeroBoxedText[0].CA).toBe(0);
+    expect(zeroBoxedText[1].ca).toBe(0);
   });
 });

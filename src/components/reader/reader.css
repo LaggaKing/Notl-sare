@@ -20,6 +20,52 @@
   touch-action: none;
 }
 
+.reader-stage.is-scroll-mode {
+  touch-action: pan-x pan-y;
+}
+
+.reader-scroll-container {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  touch-action: pan-x pan-y;
+  overscroll-behavior: contain;
+}
+
+.reader-scroll-container.is-vertical {
+  overflow-x: auto;
+  overflow-y: auto;
+}
+
+.reader-scroll-container.is-horizontal {
+  overflow-x: auto;
+  overflow-y: auto;
+}
+
+.reader-scroll-flow {
+  display: flex;
+  gap: 14px;
+  padding: 0;
+  margin: 0;
+  box-sizing: border-box;
+}
+
+.reader-scroll-flow.is-vertical {
+  flex-direction: column;
+  align-items: center;
+  min-width: 100%;
+  width: max-content;
+  min-height: 100%;
+}
+
+.reader-scroll-flow.is-horizontal {
+  flex-direction: row;
+  align-items: center;
+  min-height: 100%;
+  height: max-content;
+  min-width: 100%;
+}
+
 .reader-transform-layer {
   position: relative;
   display: flex;

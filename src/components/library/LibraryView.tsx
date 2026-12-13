@@ -29,6 +29,152 @@ import './library.css';
 export type LibraryFilterMode = 'all' | 'favorites' | 'recent';
 export type LibraryTabMode = 'scores' | 'setlists';
 
+interface ParsedPathInfo {
+  rootKind: 'unc' | 'drive' | 'posix' | 'relative';
+  drive: string | null;
+  isWindows: boolean;
+  separator: '\\' | '/';
+  segments: string[];
+}
+
+interface ScoreFolderMatch {
+  relativeFolder: string | null;
+  matchedFolderLeaf: string | null;
+}
+
+const URI_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
+const DATA_OR_BLOB_RE = /^(data|blob):/i;
+const VERBATIM_UNC_PREFIX_RE = /^\\\\\?\\UNC\\/i;
+const VERBATIM_PREFIX_RE = /^\\\\\?\\/i;
+const DRIVE_PREFIX_RE = /^[a-zA-Z]:(?:[\\/]|$)/;
+
+function parsePathInfo(rawPath: string): ParsedPathInfo | null {
+  const trimmed = rawPath.trim();
+  if (!trimmed || URI_SCHEME_RE.test(trimmed) || DATA_OR_BLOB_RE.test(trimmed)) {
+    return null;
+  }
+
+  let normalizedRaw = trimmed;
+  if (VERBATIM_UNC_PREFIX_RE.test(normalizedRaw)) {
+    normalizedRaw = `\\\\${normalizedRaw.replace(VERBATIM_UNC_PREFIX_RE, '')}`;
+  } else if (VERBATIM_PREFIX_RE.test(normalizedRaw)) {
+    normalizedRaw = normalizedRaw.replace(VERBATIM_PREFIX_RE, '');
+  }
+
+  let rootKind: ParsedPathInfo['rootKind'];
+  let drive: string | null = null;
+  let remainder: string;
+
+  if (normalizedRaw.startsWith('\\\\')) {
+    rootKind = 'unc';
+    remainder = normalizedRaw.slice(2);
+  } else if (DRIVE_PREFIX_RE.test(normalizedRaw)) {
+    rootKind = 'drive';
+    drive = normalizedRaw[0].toLowerCase();
+    remainder = normalizedRaw.slice(2);
+  } else if (normalizedRaw.startsWith('/')) {
+    rootKind = 'posix';
+    remainder = normalizedRaw.slice(1);
+  } else {
+    rootKind = 'relative';
+    remainder = normalizedRaw;
+  }
+
+  const isWindows =
+    rootKind === 'drive' || rootKind === 'unc' || normalizedRaw.includes('\\');
+  const separator: '\\' | '/' = isWindows ? '\\' : '/';
+  const segments = remainder
+    .split(/[\\/]+/)
+    .filter((seg) => seg.length > 0 && seg !== '.')
+    .map((seg) => seg.normalize('NFC'));
+
+  if (rootKind === 'relative' && segments.length === 0) {
+    return null;
+  }
+
+  return {
+    rootKind,
+    drive,
+    isWindows,
+    separator,
+    segments,
+  };
+}
+
+function getScoreFolderMatch(
+  filePath: string,
+  folders: readonly LibraryFolder[],
+): ScoreFolderMatch {
+  const file = parsePathInfo(filePath);
+  if (!file || file.segments.length === 0) {
+    return { relativeFolder: null, matchedFolderLeaf: null };
+  }
+
+  const parentSegments = file.segments.slice(0, -1);
+  let bestFolder: ParsedPathInfo | null = null;
+
+  for (const folderEntry of folders) {
+    const folder = parsePathInfo(folderEntry.path);
+    if (!folder) continue;
+    if (folder.rootKind !== file.rootKind || folder.drive !== file.drive) {
+      continue;
+    }
+    if (folder.segments.length > parentSegments.length) {
+      continue;
+    }
+
+    const caseInsensitive = file.isWindows || folder.isWindows;
+    let matches = true;
+    for (let i = 0; i < folder.segments.length; i += 1) {
+      const fSeg = caseInsensitive
+        ? folder.segments[i].toLowerCase()
+        : folder.segments[i];
+      const pSeg = caseInsensitive
+        ? parentSegments[i].toLowerCase()
+        : parentSegments[i];
+      if (fSeg !== pSeg) {
+        matches = false;
+        break;
+      }
+    }
+
+    if (
+      matches &&
+      (!bestFolder || folder.segments.length > bestFolder.segments.length)
+    ) {
+      bestFolder = folder;
+    }
+  }
+
+  if (bestFolder) {
+    const sub = parentSegments.slice(bestFolder.segments.length);
+    const leaf =
+      bestFolder.segments[bestFolder.segments.length - 1] ??
+      (bestFolder.rootKind === 'drive' && bestFolder.drive
+        ? `${bestFolder.drive.toUpperCase()}:\\`
+        : '/');
+    return {
+      relativeFolder: sub.length > 0 ? sub.join(file.separator) : leaf,
+      matchedFolderLeaf: leaf,
+    };
+  }
+
+  return {
+    relativeFolder:
+      parentSegments.length > 0
+        ? parentSegments[parentSegments.length - 1]
+        : null,
+    matchedFolderLeaf: null,
+  };
+}
+
+export function getScoreRelativeFolder(
+  filePath: string,
+  folders: readonly LibraryFolder[],
+): string | null {
+  return getScoreFolderMatch(filePath, folders).relativeFolder;
+}
+
 export interface LibraryViewProps {
   scores: ScoreRecord[];
   folders: LibraryFolder[];
@@ -46,6 +192,7 @@ export interface LibraryViewProps {
   onUpdateScore: (scoreId: string, patch: ScoreMetadataPatch) => void | Promise<void>;
   onDeleteScore: (scoreId: string) => void | Promise<void>;
   onSetlistsChange: (nextSetlists: Setlist[]) => void;
+  onScoresRefresh?: () => void | Promise<void>;
   onOpenSettings: () => void;
 }
 
@@ -66,6 +213,7 @@ export function LibraryView({
   onUpdateScore,
   onDeleteScore,
   onSetlistsChange,
+  onScoresRefresh,
   onOpenSettings,
 }: LibraryViewProps) {
   const { language, t } = useI18n();
@@ -135,17 +283,47 @@ export function LibraryView({
       .map(([tag]) => tag);
   }, [scores, language]);
 
+  const folderInfoByScoreId = useMemo(() => {
+    const map = new Map<
+      string,
+      { relativeFolder: string | null; searchFolderNorm: string }
+    >();
+    for (const score of scores) {
+      const { relativeFolder, matchedFolderLeaf } = getScoreFolderMatch(
+        score.filePath,
+        folders,
+      );
+      const parts: string[] = [];
+      if (matchedFolderLeaf) {
+        parts.push(matchedFolderLeaf);
+      }
+      if (relativeFolder && relativeFolder !== matchedFolderLeaf) {
+        parts.push(relativeFolder);
+      }
+      const searchFolderNorm = parts
+        .join('/')
+        .replace(/[\\/]+/g, '/')
+        .normalize('NFC')
+        .toLowerCase();
+      map.set(score.id, { relativeFolder, searchFolderNorm });
+    }
+    return map;
+  }, [scores, folders]);
+
   const filteredScores = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim().normalize('NFC').toLowerCase();
+    const qFolder = q.replace(/[\\/]+/g, '/');
     let list = scores.filter((score) => {
       if (filterMode === 'favorites' && !score.favorite) return false;
       if (filterMode === 'recent' && !score.lastOpenedAt) return false;
       if (activeTag && !score.tags.includes(activeTag)) return false;
       if (!q) return true;
+      const folderSearch = folderInfoByScoreId.get(score.id)?.searchFolderNorm ?? '';
       return (
-        score.title.toLowerCase().includes(q) ||
-        score.filename.toLowerCase().includes(q) ||
-        score.tags.some((tag) => tag.toLowerCase().includes(q))
+        score.title.normalize('NFC').toLowerCase().includes(q) ||
+        score.filename.normalize('NFC').toLowerCase().includes(q) ||
+        score.tags.some((tag) => tag.normalize('NFC').toLowerCase().includes(q)) ||
+        (qFolder.length > 0 && folderSearch.includes(qFolder))
       );
     });
 
@@ -161,7 +339,14 @@ export function LibraryView({
       );
     }
     return list;
-  }, [scores, searchQuery, filterMode, activeTag, language]);
+  }, [
+    scores,
+    searchQuery,
+    filterMode,
+    activeTag,
+    language,
+    folderInfoByScoreId,
+  ]);
 
   function openTagEditor(score: ScoreRecord) {
     setEditingScore(score);
@@ -319,6 +504,7 @@ export function LibraryView({
             settings={settings}
             onSetlistsChange={onSetlistsChange}
             onOpenSetlist={onOpenSetlist}
+            onScoresRefresh={onScoresRefresh}
           />
         ) : (
           <>
@@ -496,11 +682,14 @@ export function LibraryView({
                         settings.noteNaming,
                       )
                     : '';
+                  const relativeFolder =
+                    folderInfoByScoreId.get(score.id)?.relativeFolder ?? null;
                   return (
                     <article key={score.id} className="score-card">
                       <button
                         type="button"
                         className="score-card-open"
+                        title={score.filePath}
                         onClick={() => onOpenScore(score)}
                       >
                         <div className="score-card-icon">
@@ -521,6 +710,12 @@ export function LibraryView({
                               </span>
                             )}
                           </div>
+                          {relativeFolder && (
+                            <div className="score-card-folder">
+                              <Folder size={12} aria-hidden="true" />
+                              <span>{relativeFolder}</span>
+                            </div>
+                          )}
                           {(pitchLabel || score.tags.length > 0) && (
                             <div className="score-badges">
                               {pitchLabel && (

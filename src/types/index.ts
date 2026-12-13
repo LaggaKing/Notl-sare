@@ -83,6 +83,8 @@ export interface Bookmark {
   createdAt: string;
 }
 
+export type FolderSyncMode = 'single' | 'subfolder' | 'direct';
+
 export interface SetlistItem {
   scoreId: string;
   position: number;
@@ -93,7 +95,28 @@ export interface Setlist {
   name: string;
   createdAt: string;
   items: SetlistItem[];
+  sourceFolderPath?: string | null;
+  folderSyncMode?: FolderSyncMode | null;
+  lastSyncedAt?: string | null;
 }
+
+export interface SubfolderInspection {
+  name: string;
+  path: string;
+  pdfCount: number;
+}
+
+export interface FolderInspectionResult {
+  folderPath: string;
+  folderName: string;
+  hasPdfSubfolders: boolean;
+  subfolderCount: number;
+  subfolders: SubfolderInspection[];
+  rootPdfCount: number;
+  totalPdfCount: number;
+}
+
+export type CreateFromFolderMode = 'single' | 'per_subfolder';
 
 export interface AnnotationLayer {
   id: string;
@@ -152,7 +175,7 @@ export interface StrokeAnnotation {
   color: string;
   /** Width normalized to full page width (0..1). */
   width: number;
-  opacity: number;
+  opacity?: number;
   multiply?: boolean;
 }
 
@@ -169,6 +192,7 @@ export interface ShapeAnnotation {
   color: string;
   /** Stroke width normalized to full page width (0..1). */
   width: number;
+  opacity?: number;
 }
 
 export interface StampAnnotation {
@@ -180,6 +204,7 @@ export interface StampAnnotation {
   scale: number;
   rotation?: number;
   color: string;
+  opacity?: number;
 }
 
 export interface TextAnnotation {
@@ -192,6 +217,7 @@ export interface TextAnnotation {
   fontSize: number;
   color: string;
   bgColor?: string;
+  opacity?: number;
 }
 
 export type AnnotationItem =
@@ -213,6 +239,63 @@ export type NoteNaming = 'auto' | 'sv' | 'en';
 export type AppTheme = 'dark' | 'light';
 export type PaperTint = 'none' | 'warm' | 'night';
 export type VoiceProfile = 'bass';
+export type ReadingMode = 'page' | 'vertical' | 'horizontal';
+export type AnnotationToolbarDock = 'top' | 'bottom';
+export type AnnotationTool =
+  | 'select'
+  | 'highlighter'
+  | 'pen'
+  | 'eraser'
+  | 'shape'
+  | 'stamp'
+  | 'text';
+export type StrokeSizePreset = 's' | 'm' | 'l';
+
+export interface AnnotationToolState {
+  tool: AnnotationTool;
+  highlighterColor: string;
+  highlighterSize: StrokeSizePreset;
+  highlighterOpacity: number;
+  penColor: string;
+  penSize: StrokeSizePreset;
+  penOpacity: number;
+  shapeType: ShapeType;
+  shapeColor: string;
+  shapeSize: StrokeSizePreset;
+  shapeOpacity: number;
+  stampType: StampType;
+  stampColor: string;
+  stampSize: StrokeSizePreset;
+  stampOpacity: number;
+  textColor: string;
+  textSize: StrokeSizePreset;
+  textOpacity: number;
+}
+
+export const DEFAULT_ANNOTATION_TOOL_STATE: AnnotationToolState = {
+  tool: 'highlighter',
+  highlighterColor: '#f7c948',
+  highlighterSize: 'm',
+  highlighterOpacity: 0.48,
+  penColor: '#d64545',
+  penSize: 'm',
+  penOpacity: 1,
+  shapeType: 'slur',
+  shapeColor: '#d64545',
+  shapeSize: 'm',
+  shapeOpacity: 1,
+  stampType: 'breath',
+  stampColor: '#d64545',
+  stampSize: 'm',
+  stampOpacity: 1,
+  textColor: '#141416',
+  textSize: 'm',
+  textOpacity: 1,
+};
+
+export function createDefaultAnnotationToolState(): AnnotationToolState {
+  return { ...DEFAULT_ANNOTATION_TOOL_STATE };
+}
 
 export interface AppSettings {
   language: AppLanguage;
@@ -227,6 +310,10 @@ export interface AppSettings {
   autoCropDefault: boolean;
   defaultVoiceProfile: VoiceProfile;
   wakeLockEnabled: boolean;
+  readingMode: ReadingMode;
+  twoFingerGesturesEnabled: boolean;
+  annotationToolbarDock: AnnotationToolbarDock;
+  annotationToolState: AnnotationToolState;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -241,6 +328,10 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   autoCropDefault: true,
   defaultVoiceProfile: 'bass',
   wakeLockEnabled: true,
+  readingMode: 'page',
+  twoFingerGesturesEnabled: true,
+  annotationToolbarDock: 'top',
+  annotationToolState: createDefaultAnnotationToolState(),
 };
 
 export interface ScoreFilter {
@@ -283,6 +374,9 @@ export const IPC_COMMANDS = {
   DELETE_BOOKMARK: 'delete_bookmark',
   LIST_SETLISTS: 'list_setlists',
   CREATE_SETLIST: 'create_setlist',
+  INSPECT_PLAYLIST_FOLDER: 'inspect_playlist_folder',
+  CREATE_SETLISTS_FROM_FOLDER: 'create_setlists_from_folder',
+  SYNC_SETLIST_FOLDER: 'sync_setlist_folder',
   RENAME_SETLIST: 'rename_setlist',
   DELETE_SETLIST: 'delete_setlist',
   SET_SETLIST_ITEMS: 'set_setlist_items',
@@ -372,7 +466,24 @@ export interface IpcContractMap {
     result: Setlist[];
   };
   [IPC_COMMANDS.CREATE_SETLIST]: {
-    args: { name: string };
+    args: {
+      name: string;
+      sourceFolderPath?: string | null;
+      folderSyncMode?: FolderSyncMode | null;
+      lastSyncedAt?: string | null;
+    };
+    result: Setlist;
+  };
+  [IPC_COMMANDS.INSPECT_PLAYLIST_FOLDER]: {
+    args: { folderPath?: string };
+    result: FolderInspectionResult | null;
+  };
+  [IPC_COMMANDS.CREATE_SETLISTS_FROM_FOLDER]: {
+    args: { folderPath: string; mode: CreateFromFolderMode };
+    result: Setlist[];
+  };
+  [IPC_COMMANDS.SYNC_SETLIST_FOLDER]: {
+    args: { setlistId: string };
     result: Setlist;
   };
   [IPC_COMMANDS.RENAME_SETLIST]: {

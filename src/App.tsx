@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import {
   DEFAULT_APP_SETTINGS,
   type AnnotationLayer,
+  type AnnotationToolState,
   type AppSettings,
   type LibraryFolder,
   type PageAnnotations,
@@ -18,6 +19,7 @@ import { LibraryView } from './components/library';
 import {
   ReaderView,
   type AnnotationOverlayContext,
+  type TwoFingerGestureType,
 } from './components/reader';
 import { SettingsModal } from './components/settings';
 import {
@@ -133,11 +135,14 @@ export function App() {
     null,
   );
   const [readerPage, setReaderPage] = useState(1);
+  const [readerPageCount, setReaderPageCount] = useState(1);
+  const [visibleReaderPages, setVisibleReaderPages] = useState<number[]>([]);
   const [isAnnotating, setIsAnnotating] = useState(false);
+  const isAnnotatingRef = useRef(isAnnotating);
+  isAnnotatingRef.current = isAnnotating;
   const [metronomeOpen, setMetronomeOpen] = useState(false);
   const [pianoOpen, setPianoOpen] = useState(false);
   const [stampPaletteOpen, setStampPaletteOpen] = useState(false);
-  const [toolbarDock, setToolbarDock] = useState<'top' | 'bottom'>('top');
   const [isExportingPdf, setIsExportingPdf] = useState(false);
 
   // Cached per-page annotations keyed by `${scoreId}::${pageNum}`
@@ -156,6 +161,8 @@ export function App() {
   const loadedAnnotationKeysRef = useRef<Set<string>>(new Set());
   const inFlightAnnotationKeysRef = useRef<Set<string>>(new Set());
   const pendingPreloadCommitsRef = useRef<Map<string, PageAnnotations>>(new Map());
+  const preloadGenRef = useRef(0);
+  const mountedRef = useRef(true);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToast = useCallback((message: string, isError: boolean) => {
@@ -192,7 +199,9 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (toastTimerRef.current !== null) {
         clearTimeout(toastTimerRef.current);
       }
@@ -207,19 +216,26 @@ export function App() {
     pianoEngine.setReferencePitchHz(settings.referencePitchHz);
   }, [settings]);
 
-  const refreshLibraryData = useCallback(async () => {
-    const [loadedSettings, loadedFolders, loadedScores, loadedSetlists] =
-      await Promise.all([
-        getSettings(),
-        listLibraryFolders(),
-        listScores(),
-        listSetlists(),
-      ]);
-    setSettings(loadedSettings);
-    setFolders(loadedFolders);
-    setScores(loadedScores);
-    setSetlists(loadedSetlists);
-  }, []);
+  const refreshLibraryData = useCallback(
+    async (options?: { forceApplySettings?: boolean }) => {
+      const revAtStart = settingsRevRef.current;
+      const [loadedSettings, loadedFolders, loadedScores, loadedSetlists] =
+        await Promise.all([
+          getSettings(),
+          listLibraryFolders(),
+          listScores(),
+          listSetlists(),
+        ]);
+      if (options?.forceApplySettings || settingsRevRef.current === revAtStart) {
+        settingsRef.current = loadedSettings;
+        setSettings(loadedSettings);
+      }
+      setFolders(loadedFolders);
+      setScores(loadedScores);
+      setSetlists(loadedSetlists);
+    },
+    [],
+  );
 
   useEffect(() => {
     void refreshLibraryData().catch(() => {
@@ -261,15 +277,22 @@ export function App() {
   const persistPageAnnotations = useCallback(
     (next: PageAnnotations) => {
       const key = annotationKey(next.scoreId, next.pageNum);
+      const genAtStart = preloadGenRef.current;
       const rev = (annotationSaveRevRef.current[key] ?? 0) + 1;
       annotationSaveRevRef.current[key] = rev;
       setAnnotationsByPage((prev) => ({ ...prev, [key]: next }));
       void savePageAnnotations(next)
         .then((saved) => {
-          if (annotationSaveRevRef.current[key] !== rev) return;
+          if (
+            preloadGenRef.current !== genAtStart ||
+            annotationSaveRevRef.current[key] !== rev
+          ) {
+            return;
+          }
           setAnnotationsByPage((prev) => ({ ...prev, [key]: saved }));
         })
         .catch(() => {
+          if (preloadGenRef.current !== genAtStart) return;
           showErrorToast(
             getTranslations(settingsRef.current.language).errors.saveAnnotationsFailed,
           );
@@ -278,29 +301,29 @@ export function App() {
     [showErrorToast],
   );
 
-  // Preload current page and neighbor annotations while reading
-  useEffect(() => {
-    if (!activeScore) return;
-    let cancelled = false;
-    const scoreId = activeScore.id;
-    const pagesToLoad = [readerPage, readerPage + 1].filter((p) => p >= 1);
-
-    for (const pageNum of pagesToLoad) {
+  const ensurePageAnnotationsLoaded = useCallback(
+    (scoreId: string, pageNum: number) => {
+      if (pageNum < 1) return;
       const key = annotationKey(scoreId, pageNum);
       if (
         loadedAnnotationKeysRef.current.has(key) ||
         inFlightAnnotationKeysRef.current.has(key)
       ) {
-        continue;
+        return;
       }
 
+      const genAtStart = preloadGenRef.current;
+      const saveRevAtStart = annotationSaveRevRef.current[key] ?? 0;
       inFlightAnnotationKeysRef.current.add(key);
       void getPageAnnotations(scoreId, pageNum)
         .then((loaded) => {
+          if (preloadGenRef.current !== genAtStart) return;
           inFlightAnnotationKeysRef.current.delete(key);
           loadedAnnotationKeysRef.current.add(key);
-          if (!cancelled) {
-            setLoadedAnnotationKeys((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+          if (mountedRef.current) {
+            setLoadedAnnotationKeys((prev) =>
+              prev[key] ? prev : { ...prev, [key]: true },
+            );
           }
 
           const pending = pendingPreloadCommitsRef.current.get(key);
@@ -311,31 +334,73 @@ export function App() {
             return;
           }
 
-          if (!cancelled) {
+          if (
+            mountedRef.current &&
+            (annotationSaveRevRef.current[key] ?? 0) === saveRevAtStart
+          ) {
             setAnnotationsByPage((prev) => ({ ...prev, [key]: loaded }));
           }
         })
         .catch(() => {
+          if (preloadGenRef.current !== genAtStart) return;
           inFlightAnnotationKeysRef.current.delete(key);
           const pending = pendingPreloadCommitsRef.current.get(key);
           if (pending) {
             pendingPreloadCommitsRef.current.delete(key);
             loadedAnnotationKeysRef.current.add(key);
+            if (mountedRef.current) {
+              setLoadedAnnotationKeys((prev) =>
+                prev[key] ? prev : { ...prev, [key]: true },
+              );
+            }
             persistPageAnnotations(pending);
             return;
           }
-          if (!cancelled) {
+          if (mountedRef.current) {
             showErrorToast(
               getTranslations(settingsRef.current.language).errors.saveAnnotationsFailed,
             );
           }
         });
-    }
+    },
+    [persistPageAnnotations, showErrorToast],
+  );
 
-    return () => {
-      cancelled = true;
-    };
-  }, [activeScore, readerPage, restoreEpoch, persistPageAnnotations, showErrorToast]);
+  // Preload current page, neighbor pages, and any mounted visible scroll pages
+  useEffect(() => {
+    if (!activeScore) return;
+    const scoreId = activeScore.id;
+    const effectivePageCount = Math.max(
+      activeScore.pageCount || 1,
+      readerPageCount,
+      readerPage,
+    );
+    const candidatePages =
+      settings.readingMode !== 'page'
+        ? [
+            readerPage - 1,
+            readerPage,
+            readerPage + 1,
+            readerPage + 2,
+            ...visibleReaderPages,
+          ]
+        : [readerPage, readerPage + 1, ...visibleReaderPages];
+    const pagesToLoad = Array.from(
+      new Set(candidatePages.filter((p) => p >= 1 && p <= effectivePageCount)),
+    );
+
+    for (const pageNum of pagesToLoad) {
+      ensurePageAnnotationsLoaded(scoreId, pageNum);
+    }
+  }, [
+    activeScore,
+    readerPage,
+    readerPageCount,
+    visibleReaderPages,
+    settings.readingMode,
+    restoreEpoch,
+    ensurePageAnnotationsLoaded,
+  ]);
 
   const activeAnnotationKey = activeScore
     ? annotationKey(activeScore.id, readerPage)
@@ -362,19 +427,13 @@ export function App() {
         // Queue/merge onto loaded page once preload resolves instead of overwriting disk state
         pendingPreloadCommitsRef.current.set(key, next);
         setAnnotationsByPage((prev) => ({ ...prev, [key]: next }));
+        ensurePageAnnotationsLoaded(next.scoreId, next.pageNum);
         return;
       }
       persistPageAnnotations(next);
     },
-    [persistPageAnnotations],
+    [persistPageAnnotations, ensurePageAnnotationsLoaded],
   );
-
-  const annotationSession = useAnnotationSession({
-    pageAnnotations: currentPageAnnotations,
-    onCommit: handleCommitPageAnnotations,
-    language: settings.language,
-    restoreEpoch,
-  });
 
   const handleUpdateSettings = useCallback(
     async (patch: Partial<AppSettings>) => {
@@ -395,6 +454,22 @@ export function App() {
     },
     [],
   );
+
+  const handleAnnotationToolStateChange = useCallback(
+    (next: AnnotationToolState) => {
+      void handleUpdateSettings({ annotationToolState: next });
+    },
+    [handleUpdateSettings],
+  );
+
+  const annotationSession = useAnnotationSession({
+    pageAnnotations: currentPageAnnotations,
+    onCommit: handleCommitPageAnnotations,
+    language: settings.language,
+    restoreEpoch,
+    toolState: settings.annotationToolState,
+    onToolStateChange: handleAnnotationToolStateChange,
+  });
 
   const handleUpdateScore = useCallback(
     async (scoreId: string, patch: ScoreMetadataPatch) => {
@@ -435,6 +510,11 @@ export function App() {
     },
     [showErrorToast],
   );
+
+  const handleRefreshScores = useCallback(async () => {
+    const nextScores = await listScores();
+    setScores(nextScores);
+  }, []);
 
   const handleScanLibrary = useCallback(
     async (folderId?: string) => {
@@ -508,7 +588,9 @@ export function App() {
     setStampPaletteOpen(false);
     setMetronomeOpen(false);
     setPianoOpen(false);
+    setVisibleReaderPages([]);
     setReaderPage(Math.max(1, score.lastPage || 1));
+    setReaderPageCount(Math.max(1, score.pageCount || 1));
     setReaderSession({
       scoreId: score.id,
       setlistId: null,
@@ -546,7 +628,9 @@ export function App() {
       setStampPaletteOpen(false);
       setMetronomeOpen(false);
       setPianoOpen(false);
+      setVisibleReaderPages([]);
       setReaderPage(1);
+      setReaderPageCount(Math.max(1, target.pageCount || 1));
       setReaderSession({
         scoreId: target.id,
         initialPage: 1,
@@ -564,9 +648,11 @@ export function App() {
       const targetScore = activeSetlistScores[nextIndex];
       setIsAnnotating(false);
       setStampPaletteOpen(false);
+      setVisibleReaderPages([]);
       setReaderPage(
         targetPage === -1 ? Math.max(1, targetScore.pageCount || 1) : targetPage,
       );
+      setReaderPageCount(Math.max(1, targetScore.pageCount || 1));
       setReaderSession({
         scoreId: targetScore.id,
         initialPage: targetPage,
@@ -585,6 +671,7 @@ export function App() {
     setStampPaletteOpen(false);
     setMetronomeOpen(false);
     setPianoOpen(false);
+    setVisibleReaderPages([]);
     setReaderSession(null);
   }, []);
 
@@ -642,33 +729,71 @@ export function App() {
   }, [activeScore, isExportingPdf, annotationsByPage, showErrorToast, showSuccessToast]);
 
   const handleBackupRestored = useCallback(async () => {
+    preloadGenRef.current += 1;
     loadedAnnotationKeysRef.current.clear();
     inFlightAnnotationKeysRef.current.clear();
     pendingPreloadCommitsRef.current.clear();
     setLoadedAnnotationKeys({});
     setAnnotationsByPage({});
+    settingsRevRef.current += 1;
     setRestoreEpoch((n) => n + 1);
-    await refreshLibraryData();
+    await refreshLibraryData({ forceApplySettings: true });
   }, [refreshLibraryData]);
+
+  const handleTwoFingerGesture = useCallback(
+    (gesture: TwoFingerGestureType) => {
+      if (!settingsRef.current.twoFingerGesturesEnabled) return;
+      const targetTool = gesture === 'double' ? 'pen' : 'highlighter';
+      const currentToolState = settingsRef.current.annotationToolState;
+
+      setStampPaletteOpen(false);
+
+      if (!isAnnotatingRef.current) {
+        if (currentToolState.tool !== targetTool) {
+          void handleUpdateSettings({
+            annotationToolState: { ...currentToolState, tool: targetTool },
+          });
+        }
+        setIsAnnotating(true);
+        return;
+      }
+
+      if (currentToolState.tool === targetTool) {
+        setIsAnnotating(false);
+      } else {
+        void handleUpdateSettings({
+          annotationToolState: { ...currentToolState, tool: targetTool },
+        });
+      }
+    },
+    [handleUpdateSettings],
+  );
 
   const renderPageOverlay = useCallback(
     (ctx: AnnotationOverlayContext) => {
       const key = annotationKey(ctx.score.id, ctx.pageNum);
-      const isCurrentEditable = ctx.isAnnotating && ctx.pageNum === readerPage;
-      const pageData = isCurrentEditable
-        ? annotationSession.normalizedAnnotations
-        : annotationsByPage[key] ??
-          makeFallbackAnnotations(ctx.score.id, ctx.pageNum, settings.language);
+      const isScrollMode = settings.readingMode !== 'page';
+      const isPrimaryPage = ctx.pageNum === readerPage;
+      const isEditable = ctx.isAnnotating && (isScrollMode || isPrimaryPage);
+      const pageData =
+        isPrimaryPage && ctx.isAnnotating
+          ? annotationSession.normalizedAnnotations
+          : annotationsByPage[key] ??
+            makeFallbackAnnotations(ctx.score.id, ctx.pageNum, settings.language);
 
       return (
         <AnnotationCanvas
           pageAnnotations={pageData}
           onChange={
-            isCurrentEditable ? annotationSession.handleCanvasChange : () => {}
+            !isEditable
+              ? () => {}
+              : isPrimaryPage
+                ? annotationSession.handleCanvasChange
+                : handleCommitPageAnnotations
           }
           toolState={annotationSession.toolState}
           activeLayerId={annotationSession.activeLayerId}
-          active={isCurrentEditable}
+          active={isEditable}
           showAllAnnotations={ctx.showAnnotations}
           language={settings.language}
           pageWidth={ctx.pageWidth}
@@ -676,17 +801,21 @@ export function App() {
           onPinchPanStart={ctx.pinchHandlers.onPinchPanStart}
           onPinchPanMove={ctx.pinchHandlers.onPinchPanMove}
           onPinchPanEnd={ctx.pinchHandlers.onPinchPanEnd}
+          multiTouchActiveRef={ctx.multiTouchActiveRef}
+          registerMultiTouchAbort={ctx.registerMultiTouchAbort}
         />
       );
     },
     [
+      settings.readingMode,
+      settings.language,
       readerPage,
       annotationSession.normalizedAnnotations,
       annotationSession.handleCanvasChange,
       annotationSession.toolState,
       annotationSession.activeLayerId,
       annotationsByPage,
-      settings.language,
+      handleCommitPageAnnotations,
     ],
   );
 
@@ -717,8 +846,10 @@ export function App() {
           setStampPaletteOpen(false);
           setIsAnnotating(false);
         }}
-        dockPosition={toolbarDock}
-        onDockPositionChange={setToolbarDock}
+        dockPosition={settings.annotationToolbarDock}
+        onDockPositionChange={(pos) =>
+          void handleUpdateSettings({ annotationToolbarDock: pos })
+        }
       />
       <StampPalette
         open={stampPaletteOpen}
@@ -794,6 +925,8 @@ export function App() {
             onBackToLibrary={handleBackToLibrary}
             onUpdateScore={handleUpdateScore}
             onPageChange={setReaderPage}
+            onPageCountReady={setReaderPageCount}
+            onVisiblePagesChange={setVisibleReaderPages}
             onOpenSettings={() => setSettingsOpen(true)}
             onPlaySavedPitch={handlePlaySavedPitch}
             isAnnotating={isAnnotating}
@@ -811,6 +944,7 @@ export function App() {
             restoreEpoch={restoreEpoch}
             annotationsReady={annotationsReady}
             onError={showErrorToast}
+            onTwoFingerGesture={handleTwoFingerGesture}
             renderPageOverlay={renderPageOverlay}
             annotationToolbarSlot={annotationToolbarSlot}
             metronomeSlot={metronomeSlot}
@@ -835,6 +969,7 @@ export function App() {
           onUpdateScore={handleUpdateScore}
           onDeleteScore={handleDeleteScore}
           onSetlistsChange={setSetlists}
+          onScoresRefresh={handleRefreshScores}
           onOpenSettings={() => setSettingsOpen(true)}
         />
       )}

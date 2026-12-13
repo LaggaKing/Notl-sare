@@ -3,20 +3,34 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  Folder,
+  FolderPlus,
   ListMusic,
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   Trash2,
   X,
 } from 'lucide-react';
-import type { AppSettings, ScoreRecord, Setlist, SetlistItem } from '../../types';
+import type {
+  AppSettings,
+  CreateFromFolderMode,
+  FolderInspectionResult,
+  ScoreRecord,
+  Setlist,
+  SetlistItem,
+} from '../../types';
 import { formatMessage, formatPitchLabel, useI18n } from '../../i18n';
 import {
   createSetlist,
+  createSetlistsFromFolder,
   deleteSetlist,
+  inspectPlaylistFolder,
+  isTauriEnv,
   renameSetlist,
   setSetlistItems,
+  syncSetlistFolder,
 } from '../../services/tauriApi';
 
 export interface SetlistViewProps {
@@ -25,6 +39,7 @@ export interface SetlistViewProps {
   settings: AppSettings;
   onSetlistsChange: (nextSetlists: Setlist[]) => void;
   onOpenSetlist: (setlist: Setlist, startIndex?: number) => void;
+  onScoresRefresh?: () => void | Promise<void>;
 }
 
 export function SetlistView({
@@ -33,6 +48,7 @@ export function SetlistView({
   settings,
   onSetlistsChange,
   onOpenSetlist,
+  onScoresRefresh,
 }: SetlistViewProps) {
   const { language, t } = useI18n();
   const [selectedId, setSelectedId] = useState<string | null>(
@@ -44,22 +60,29 @@ export function SetlistView({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState('');
+  const [folderChoice, setFolderChoice] = useState<FolderInspectionResult | null>(null);
+  const [syncingSetlistId, setSyncingSetlistId] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!pickerOpen) return;
+    if (!pickerOpen && !folderChoice) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        setPickerOpen(false);
-        setPickerQuery('');
+        if (pickerOpen) {
+          setPickerOpen(false);
+          setPickerQuery('');
+        } else if (folderChoice && !busy) {
+          setFolderChoice(null);
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [pickerOpen]);
+  }, [pickerOpen, folderChoice, busy]);
 
   useEffect(() => {
     if (setlists.length === 0) {
@@ -216,6 +239,108 @@ export function SetlistView({
     await persistItems(next);
   }
 
+  async function runCreateFromFolder(
+    folderPath: string,
+    mode: CreateFromFolderMode,
+  ) {
+    setBusy(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const created = await createSetlistsFromFolder(folderPath, mode);
+      await onScoresRefresh?.();
+      if (created.length === 0) {
+        setStatusMessage(t.setlists.noPdfsInFolder);
+      } else {
+        onSetlistsChange([...setlists, ...created]);
+        setSelectedId(created[0].id);
+        setStatusMessage(
+          formatMessage(t.setlists.folderImportSummary, {
+            count: created.length,
+          }),
+        );
+      }
+      setFolderChoice(null);
+    } catch {
+      setErrorMessage(t.errors.setlistActionFailed);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePickFolder() {
+    if (busy) return;
+    if (!isTauriEnv()) {
+      setStatusMessage(t.setlists.folderActionNonTauri);
+      return;
+    }
+    setBusy(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const inspection = await inspectPlaylistFolder();
+      if (!inspection) {
+        setBusy(false);
+        return;
+      }
+      if (inspection.totalPdfCount === 0) {
+        setStatusMessage(t.setlists.noPdfsInFolder);
+        setBusy(false);
+        return;
+      }
+      if (inspection.hasPdfSubfolders) {
+        setFolderChoice(inspection);
+        setBusy(false);
+        return;
+      }
+      const created = await createSetlistsFromFolder(
+        inspection.folderPath,
+        'single',
+      );
+      await onScoresRefresh?.();
+      if (created.length === 0) {
+        setStatusMessage(t.setlists.noPdfsInFolder);
+      } else {
+        onSetlistsChange([...setlists, ...created]);
+        setSelectedId(created[0].id);
+        setStatusMessage(
+          formatMessage(t.setlists.folderImportSummary, {
+            count: created.length,
+          }),
+        );
+      }
+    } catch {
+      setErrorMessage(t.errors.setlistActionFailed);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSyncFolder(setlistId: string) {
+    if (busy) return;
+    setBusy(true);
+    setSyncingSetlistId(setlistId);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const updated = await syncSetlistFolder(setlistId);
+      await onScoresRefresh?.();
+      onSetlistsChange(
+        setlists.map((s) => (s.id === updated.id ? updated : s)),
+      );
+      setStatusMessage(
+        formatMessage(t.setlists.folderSyncSummary, {
+          count: updated.items.length,
+        }),
+      );
+    } catch {
+      setErrorMessage(t.errors.setlistActionFailed);
+    } finally {
+      setSyncingSetlistId(null);
+      setBusy(false);
+    }
+  }
+
   return (
     <>
       {errorMessage && (
@@ -225,6 +350,19 @@ export function SetlistView({
             type="button"
             className="lib-btn lib-btn-icon"
             onClick={() => setErrorMessage(null)}
+            aria-label={t.common.close}
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+      {statusMessage && (
+        <div className="library-status-banner" role="status">
+          <span>{statusMessage}</span>
+          <button
+            type="button"
+            className="lib-btn lib-btn-icon"
+            onClick={() => setStatusMessage(null)}
             aria-label={t.common.close}
           >
             <X size={16} />
@@ -250,6 +388,16 @@ export function SetlistView({
             <span>{t.setlists.create}</span>
           </button>
         </form>
+
+        <button
+          type="button"
+          className="lib-btn setlist-folder-btn"
+          disabled={busy}
+          onClick={() => void handlePickFolder()}
+        >
+          <FolderPlus size={18} />
+          <span>{t.setlists.fromFolder}</span>
+        </button>
 
         {setlists.length === 0 ? (
           <div className="library-empty" style={{ margin: '8px 0', padding: '18px' }}>
@@ -326,6 +474,19 @@ export function SetlistView({
                         count: sortedItems.length,
                       })}
                     </span>
+                    {selectedSetlist.sourceFolderPath && (
+                      <div
+                        className="setlist-folder-meta"
+                        title={selectedSetlist.sourceFolderPath}
+                      >
+                        <Folder size={13} aria-hidden="true" />
+                        <span>
+                          {formatMessage(t.setlists.folderLinkedLabel, {
+                            path: selectedSetlist.sourceFolderPath,
+                          })}
+                        </span>
+                      </div>
+                    )}
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     <button
@@ -337,6 +498,26 @@ export function SetlistView({
                       <Play size={18} />
                       <span>{t.setlists.openInReader}</span>
                     </button>
+                    {selectedSetlist.sourceFolderPath && (
+                      <button
+                        type="button"
+                        className="lib-btn"
+                        disabled={busy}
+                        onClick={() => void handleSyncFolder(selectedSetlist.id)}
+                      >
+                        <RefreshCw
+                          size={18}
+                          className={
+                            syncingSetlistId === selectedSetlist.id ? 'spin-icon' : ''
+                          }
+                        />
+                        <span>
+                          {syncingSetlistId === selectedSetlist.id
+                            ? t.setlists.syncingFolder
+                            : t.setlists.syncFolder}
+                        </span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="lib-btn"
@@ -547,6 +728,79 @@ export function SetlistView({
                 }}
               >
                 {t.common.done}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {folderChoice && (
+        <div
+          className="lib-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.setlists.folderChoiceTitle}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !busy) {
+              setFolderChoice(null);
+            }
+          }}
+        >
+          <div className="lib-modal-card">
+            <div className="lib-modal-head">
+              <h2>{t.setlists.folderChoiceTitle}</h2>
+              <button
+                type="button"
+                className="lib-btn lib-btn-icon"
+                aria-label={t.common.close}
+                disabled={busy}
+                onClick={() => setFolderChoice(null)}
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <div className="lib-modal-body">
+              <p style={{ margin: 0, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                {formatMessage(t.setlists.folderChoiceDescription, {
+                  name: folderChoice.folderName,
+                  subfolders: folderChoice.subfolderCount,
+                  count: folderChoice.totalPdfCount,
+                })}
+              </p>
+              <div className="setlist-folder-choice-actions">
+                <button
+                  type="button"
+                  className="lib-btn lib-btn-primary"
+                  disabled={busy}
+                  onClick={() =>
+                    void runCreateFromFolder(folderChoice.folderPath, 'single')
+                  }
+                >
+                  {t.setlists.folderSingleOption}
+                </button>
+                <button
+                  type="button"
+                  className="lib-btn"
+                  disabled={busy}
+                  onClick={() =>
+                    void runCreateFromFolder(
+                      folderChoice.folderPath,
+                      'per_subfolder',
+                    )
+                  }
+                >
+                  {t.setlists.folderPerSubfolderOption}
+                </button>
+              </div>
+            </div>
+            <div className="lib-modal-foot">
+              <button
+                type="button"
+                className="lib-btn"
+                disabled={busy}
+                onClick={() => setFolderChoice(null)}
+              >
+                {t.common.cancel}
               </button>
             </div>
           </div>

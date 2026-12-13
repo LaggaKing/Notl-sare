@@ -82,6 +82,7 @@
   color: var(--text-secondary);
   font-weight: 600;
   font-size: 0.92rem;
+  line-height: 1.25;
   text-align: center;
 }
 

@@ -1,16 +1,19 @@
-import type {
-  AnnotationItem,
-  NormalizedPoint,
-  ShapeAnnotation,
-  ShapeType,
-  StampAnnotation,
-  StampType,
-  StrokeAnnotation,
-  StrokePoint,
-  TextAnnotation,
+import {
+  DEFAULT_ANNOTATION_TOOL_STATE,
+  createDefaultAnnotationToolState,
+  type AnnotationItem,
+  type AnnotationToolState,
+  type NormalizedPoint,
+  type ShapeAnnotation,
+  type StampAnnotation,
+  type StrokeAnnotation,
+  type StrokePoint,
+  type TextAnnotation,
 } from '../../types';
-import type { AnnotationTool, StrokeSizePreset } from './i18n';
+import type { StrokeSizePreset } from './i18n';
 import { getStampDefinition } from './stamps';
+
+export { DEFAULT_ANNOTATION_TOOL_STATE, createDefaultAnnotationToolState, type AnnotationToolState };
 
 export const DEFAULT_PAGE_ASPECT = 1.41421356;
 
@@ -61,43 +64,35 @@ export const TEXT_SIZE_PRESETS: Record<StrokeSizePreset, number> = {
   l: 0.031,
 };
 
-export interface AnnotationToolState {
-  tool: AnnotationTool;
-  highlighterColor: string;
-  highlighterSize: StrokeSizePreset;
-  penColor: string;
-  penSize: StrokeSizePreset;
-  shapeType: ShapeType;
-  shapeColor: string;
-  shapeSize: StrokeSizePreset;
-  stampType: StampType;
-  stampColor: string;
-  stampSize: StrokeSizePreset;
-  textColor: string;
-  textSize: StrokeSizePreset;
-}
-
-export function createDefaultAnnotationToolState(): AnnotationToolState {
-  return {
-    tool: 'highlighter',
-    highlighterColor: HIGHLIGHTER_COLOR_PRESETS[0].color,
-    highlighterSize: 'm',
-    penColor: PEN_COLOR_PRESETS[2].color,
-    penSize: 'm',
-    shapeType: 'slur',
-    shapeColor: PEN_COLOR_PRESETS[2].color,
-    shapeSize: 'm',
-    stampType: 'breath',
-    stampColor: STAMP_COLOR_PRESETS[1].color,
-    stampSize: 'm',
-    textColor: PEN_COLOR_PRESETS[1].color,
-    textSize: 'm',
-  };
-}
-
 export function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.max(0, Math.min(1, value));
+}
+
+export function clampToolOpacity(
+  value: number | undefined,
+  fallback = 1
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(1, Math.max(0.1, value));
+}
+
+export function resolveOpacityValue(
+  value: number | undefined,
+  fallback: number
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return clamp01(value);
+}
+
+export function resolveAnnotationOpacity(item: AnnotationItem): number {
+  const fallback =
+    item.kind === 'stroke' && item.tool === 'highlighter' ? 0.48 : 1;
+  return resolveOpacityValue(item.opacity, fallback);
 }
 
 export function createAnnotationId(prefix = 'ann'): string {
