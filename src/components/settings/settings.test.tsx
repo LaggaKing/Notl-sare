@@ -184,4 +184,221 @@ describe('SettingsModal', () => {
       screen.getByRole('switch', { name: /2-finger gestures/ }).getAttribute('aria-checked'),
     ).toBe('false');
   });
+
+  it('shows hover descriptions on settings and icon-only buttons without native title attributes', () => {
+    render(
+      <I18nProvider language="sv">
+        <SettingsModal
+          open={true}
+          settings={DEFAULT_APP_SETTINGS}
+          onUpdateSettings={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    // Hints remain visible on wake lock and 2-finger gestures
+    expect(
+      screen.getByText('Hindrar skärmen från att slockna när du läser noter.'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        'Dubbeltryck med två fingrar för Penna, trippeltryck för Stämmarkering.',
+      ),
+    ).toBeTruthy();
+
+    // Hovering non-toggle setting groups & backup controls shows descriptions
+    const hoverTargets: Array<[HTMLElement, string]> = [
+      [
+        screen.getByText('Språk').closest('.nl-tooltip-anchor') as HTMLElement,
+        'Välj språk för appens menyer, knappar och etiketter.',
+      ],
+      [
+        screen.getByText('Tonnamn').closest('.nl-tooltip-anchor') as HTMLElement,
+        'Bestämmer om tonnamn visas enligt svensk (H/B) eller engelsk (B/B♭) standard.',
+      ],
+      [
+        screen.getByText('Referenston (A4)').closest('.nl-tooltip-anchor') as HTMLElement,
+        'Justerar stämtonen för A4 (438–444 Hz) i pianot och starttoner.',
+      ],
+      [
+        screen.getByRole('slider', { name: 'Referenston (A4)' }).closest(
+          '.nl-tooltip-anchor',
+        ) as HTMLElement,
+        'Justerar stämtonen för A4 (438–444 Hz) i pianot och starttoner.',
+      ],
+      [
+        screen.getByText('Tema').closest('.nl-tooltip-anchor') as HTMLElement,
+        'Växlar mellan mörkt scenläge och ljust gränssnitt.',
+      ],
+      [
+        screen.getByText('Papperston').closest('.nl-tooltip-anchor') as HTMLElement,
+        'Lägger på ett färgfilter på notbladen för bekvämare läsning i olika ljus.',
+      ],
+      [
+        screen.getByText('Läsläge').closest('.nl-tooltip-anchor') as HTMLElement,
+        'Styr hur sidor visas och bläddras: en sida i taget eller kontinuerlig skroll.',
+      ],
+      [
+        screen.getByText('Säkerhetskopiera anteckningar').closest('.nl-tooltip-anchor') as HTMLElement,
+        'Sparar en JSON-fil med alla anteckningar, bokmärken, spellistor och inställningar.',
+      ],
+      [
+        screen.getByText('Återställ anteckningar').closest('.nl-tooltip-anchor') as HTMLElement,
+        'Läser in anteckningar och metadata från en tidigare sparad säkerhetskopia.',
+      ],
+      [
+        screen.getByRole('switch', { name: /Automatisk beskärning som standard/ }).closest(
+          '.nl-tooltip-anchor',
+        ) as HTMLElement,
+        'Beskär automatiskt vita marginaler på nya noter för större notbild.',
+      ],
+    ];
+
+    for (const [anchor, expectedText] of hoverTargets) {
+      expect(anchor).toBeTruthy();
+      fireEvent.mouseEnter(anchor);
+      expect(screen.getByRole('tooltip').textContent).toContain(expectedText);
+      fireEvent.mouseLeave(anchor);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+    }
+
+    // Icon-only buttons use Tooltip instead of native title attribute
+    const iconButtons: Array<[string, string]> = [
+      ['Stäng', 'Stäng'],
+      ['Sänk referenston', 'Sänk referenston'],
+      ['Höj referenston', 'Höj referenston'],
+    ];
+
+    for (const [ariaLabel, expectedTooltip] of iconButtons) {
+      const btn = screen.getByRole('button', { name: ariaLabel });
+      expect(btn.hasAttribute('title')).toBe(false);
+      const anchor = btn.closest('.nl-tooltip-anchor') as HTMLElement;
+      expect(anchor).toBeTruthy();
+      fireEvent.mouseEnter(anchor);
+      expect(screen.getByRole('tooltip').textContent).toBe(expectedTooltip);
+      fireEvent.mouseLeave(anchor);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+    }
+  });
+
+  it('disables scroll-incompatible settings in vertical and horizontal modes, explains why in tooltip, and preserves saved booleans when returning to page mode', () => {
+    const onUpdateSettings = vi.fn();
+
+    const savedPageSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      swipeEnabled: true,
+      tapZonesEnabled: false,
+      halfPageModeDefault: true,
+    };
+
+    const { rerender } = render(
+      <I18nProvider language="sv">
+        <SettingsModal
+          open={true}
+          settings={{ ...savedPageSettings, readingMode: 'vertical' }}
+          onUpdateSettings={onUpdateSettings}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    const incompatibleRows = [
+      {
+        name: /Svep för att bläddra/,
+        expectedChecked: 'true',
+        description: 'Bläddra mellan sidor genom att svepa vänster eller höger på notbladet.',
+      },
+      {
+        name: /Tryckzoner/,
+        expectedChecked: 'false',
+        description:
+          'Tryck på vänster eller höger kant för att bläddra, och i mitten för att visa verktyg.',
+      },
+      {
+        name: /Halvsidesskift som standard/,
+        expectedChecked: 'true',
+        description: 'Aktiverar halvsidesskift som standard när ett nytt stycke öppnas.',
+      },
+    ];
+
+    for (const item of incompatibleRows) {
+      const row = screen.getByRole('switch', { name: item.name }) as HTMLButtonElement;
+      expect(row.disabled).toBe(true);
+      expect(row.classList.contains('is-disabled')).toBe(true);
+      expect(row.getAttribute('aria-checked')).toBe(item.expectedChecked);
+
+      fireEvent.click(row);
+      expect(onUpdateSettings).not.toHaveBeenCalled();
+
+      const anchor = row.closest('.nl-tooltip-anchor') as HTMLElement;
+      expect(anchor.classList.contains('nl-tooltip-anchor--disabled')).toBe(true);
+      fireEvent.mouseEnter(anchor);
+      const tooltips = screen.getAllByRole('tooltip');
+      expect(tooltips).toHaveLength(1);
+      expect(tooltips[0].textContent).toContain(item.description);
+      expect(tooltips[0].textContent).toContain(
+        'Inaktiverad eftersom Läsläge är inställt på "Vertikal skroll". Byt till "Sida för sida" för att använda den här inställningen.',
+      );
+      fireEvent.mouseLeave(anchor);
+    }
+
+    // Horizontal scroll mode
+    rerender(
+      <I18nProvider language="sv">
+        <SettingsModal
+          open={true}
+          settings={{ ...savedPageSettings, readingMode: 'horizontal' }}
+          onUpdateSettings={onUpdateSettings}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    for (const item of incompatibleRows) {
+      const row = screen.getByRole('switch', { name: item.name }) as HTMLButtonElement;
+      expect(row.disabled).toBe(true);
+      expect(row.classList.contains('is-disabled')).toBe(true);
+
+      const anchor = row.closest('.nl-tooltip-anchor') as HTMLElement;
+      fireEvent.mouseEnter(anchor);
+      const tooltips = screen.getAllByRole('tooltip');
+      expect(tooltips).toHaveLength(1);
+      expect(tooltips[0].textContent).toContain(item.description);
+      expect(tooltips[0].textContent).toContain(
+        'Inaktiverad eftersom Läsläge är inställt på "Horisontell skroll". Byt till "Sida för sida" för att använda den här inställningen.',
+      );
+      fireEvent.mouseLeave(anchor);
+    }
+
+    // Switching back to Page by page only patches readingMode and re-enables with preserved booleans
+    fireEvent.click(screen.getByRole('button', { name: 'Sida för sida' }));
+    expect(onUpdateSettings).toHaveBeenCalledTimes(1);
+    expect(onUpdateSettings).toHaveBeenCalledWith({ readingMode: 'page' });
+
+    rerender(
+      <I18nProvider language="sv">
+        <SettingsModal
+          open={true}
+          settings={{ ...savedPageSettings, readingMode: 'page' }}
+          onUpdateSettings={onUpdateSettings}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    for (const item of incompatibleRows) {
+      const row = screen.getByRole('switch', { name: item.name }) as HTMLButtonElement;
+      expect(row.disabled).toBe(false);
+      expect(row.classList.contains('is-disabled')).toBe(false);
+      expect(row.getAttribute('aria-checked')).toBe(item.expectedChecked);
+
+      const anchor = row.closest('.nl-tooltip-anchor') as HTMLElement;
+      fireEvent.mouseEnter(anchor);
+      const tooltip = screen.getByRole('tooltip');
+      expect(tooltip.textContent).toContain(item.description);
+      expect(tooltip.textContent).not.toContain('Inaktiverad eftersom');
+      fireEvent.mouseLeave(anchor);
+    }
+  });
 });

@@ -21,7 +21,8 @@ import {
   type PianoStateSnapshot,
 } from '../../audio/pianoEngine';
 import { resolveNoteNaming } from '../../i18n';
-import type { AppLanguage, NoteNaming, SavedPitch } from '../../types';
+import type { AppLanguage, NoteNaming, PianoPreferences, SavedPitch } from '../../types';
+import { Tooltip } from '../common';
 import { getToolsStrings } from './i18n';
 import './tools.css';
 
@@ -104,6 +105,10 @@ export interface PianoOverlayProps {
   engine?: PianoEngine;
   /** Optional additional CSS class. */
   className?: string;
+  /** Optional persisted piano preferences. */
+  preferences?: PianoPreferences;
+  /** Called when the user changes persisted piano preferences. */
+  onPreferencesChange?: (patch: Partial<PianoPreferences>) => void;
 }
 
 export function PianoOverlay({
@@ -116,13 +121,24 @@ export function PianoOverlay({
   onSavePitch,
   engine = pianoEngine,
   className = '',
+  preferences,
+  onPreferencesChange,
 }: PianoOverlayProps) {
   const strings = getToolsStrings(language);
   const resolvedNaming = resolveNoteNaming(language, noteNaming);
 
   const [snapshot, setSnapshot] = useState<PianoStateSnapshot>(() => engine.getSnapshot());
-  const [startMidi, setStartMidi] = useState<number>(BASS_DEFAULT_START_MIDI);
-  const [isCollapsed, setIsCollapsed] = useState(false);
+  const [internalStartMidi, setInternalStartMidi] = useState<number>(
+    preferences?.startMidi ?? BASS_DEFAULT_START_MIDI,
+  );
+  const startMidi =
+    preferences !== undefined
+      ? Math.min(MAX_PIANO_START_MIDI, Math.max(MIN_PIANO_START_MIDI, preferences.startMidi))
+      : internalStartMidi;
+  const [internalCollapsed, setInternalCollapsed] = useState(
+    preferences?.collapsed ?? false,
+  );
+  const isCollapsed = preferences !== undefined ? preferences.collapsed : internalCollapsed;
   const [lastPlayedNotes, setLastPlayedNotes] = useState<number[]>([]);
   const [savedFeedback, setSavedFeedback] = useState(false);
 
@@ -131,6 +147,9 @@ export function PianoOverlay({
   const clusterSetRef = useRef<Set<number>>(new Set());
   const wasEmptyRef = useRef<boolean>(true);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wasOpenRef = useRef(false);
+  const prevHydratedHoldRef = useRef<boolean | undefined>(undefined);
+  const prevHydratedVolumeRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     const unsubscribe = engine.subscribe((next) => {
@@ -162,12 +181,32 @@ export function PianoOverlay({
     }
   }, [snapshot.activeNotes]);
 
-  // Silence sustained notes cleanly if overlay closes or unmounts
+  // Hydrate persisted hold/volume when overlay opens or preferences update
+  useEffect(() => {
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const justOpened = !wasOpenRef.current;
+    wasOpenRef.current = true;
+    if (!preferences) {
+      return;
+    }
+    if (justOpened || preferences.hold !== prevHydratedHoldRef.current) {
+      prevHydratedHoldRef.current = preferences.hold;
+      engine.setHold(preferences.hold);
+    }
+    if (justOpened || preferences.volume !== prevHydratedVolumeRef.current) {
+      prevHydratedVolumeRef.current = preferences.volume;
+      engine.setVolume(preferences.volume);
+    }
+  }, [engine, isOpen, preferences]);
+
+  // Silence sustained notes cleanly if overlay closes or unmounts without clobbering persisted hold
   useEffect(() => {
     if (!isOpen) {
       pointerToMidiRef.current.clear();
       keyboardNotesRef.current.clear();
-      engine.setHold(false);
       engine.stopAll();
     }
   }, [engine, isOpen]);
@@ -176,7 +215,6 @@ export function PianoOverlay({
     return () => {
       pointerToMidiRef.current.clear();
       keyboardNotesRef.current.clear();
-      engine.setHold(false);
       engine.stopAll();
       if (savedTimerRef.current !== null) {
         clearTimeout(savedTimerRef.current);
@@ -217,11 +255,34 @@ export function PianoOverlay({
     return '';
   }, [notesToSave, resolvedNaming, savedPitch]);
 
-  const handleShiftOctave = useCallback((deltaSemitones: number) => {
-    setStartMidi((prev) =>
-      Math.min(MAX_PIANO_START_MIDI, Math.max(MIN_PIANO_START_MIDI, prev + deltaSemitones)),
-    );
-  }, []);
+  const updateStartMidi = useCallback(
+    (nextRaw: number) => {
+      const clamped = Math.min(
+        MAX_PIANO_START_MIDI,
+        Math.max(MIN_PIANO_START_MIDI, Math.round(nextRaw)),
+      );
+      if (preferences === undefined) {
+        setInternalStartMidi(clamped);
+      }
+      onPreferencesChange?.({ startMidi: clamped });
+    },
+    [preferences, onPreferencesChange],
+  );
+
+  const handleShiftOctave = useCallback(
+    (deltaSemitones: number) => {
+      updateStartMidi(startMidi + deltaSemitones);
+    },
+    [startMidi, updateStartMidi],
+  );
+
+  const handleToggleCollapsed = useCallback(() => {
+    const next = !isCollapsed;
+    if (preferences === undefined) {
+      setInternalCollapsed(next);
+    }
+    onPreferencesChange?.({ collapsed: next });
+  }, [isCollapsed, preferences, onPreferencesChange]);
 
   const handleKeyPointerDown = useCallback(
     (e: React.PointerEvent<HTMLButtonElement>, midi: number) => {
@@ -366,9 +427,11 @@ export function PianoOverlay({
             {strings.referenceA4} {snapshot.referencePitchHz} Hz
           </span>
           {currentPitchDisplay && (
-            <span className="nl-pitch-readout-pill" title={strings.selectedPitch}>
-              {currentPitchDisplay}
-            </span>
+            <Tooltip content={strings.selectedPitch}>
+              <span className="nl-pitch-readout-pill">
+                {currentPitchDisplay}
+              </span>
+            </Tooltip>
           )}
         </div>
 
@@ -389,25 +452,29 @@ export function PianoOverlay({
             </button>
           )}
 
-          <button
-            type="button"
-            className="nl-tool-icon-btn"
-            onClick={() => setIsCollapsed((prev) => !prev)}
-            aria-label={isCollapsed ? strings.expand : strings.collapse}
-            aria-expanded={!isCollapsed}
-          >
-            {isCollapsed ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
-          </button>
-
-          {onClose && (
+          <Tooltip content={isCollapsed ? strings.expand : strings.collapse}>
             <button
               type="button"
               className="nl-tool-icon-btn"
-              onClick={onClose}
-              aria-label={strings.close}
+              onClick={handleToggleCollapsed}
+              aria-label={isCollapsed ? strings.expand : strings.collapse}
+              aria-expanded={!isCollapsed}
             >
-              <X size={20} />
+              {isCollapsed ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
             </button>
+          </Tooltip>
+
+          {onClose && (
+            <Tooltip content={strings.close}>
+              <button
+                type="button"
+                className="nl-tool-icon-btn"
+                onClick={onClose}
+                aria-label={strings.close}
+              >
+                <X size={20} />
+              </button>
+            </Tooltip>
           )}
         </div>
       </div>
@@ -446,7 +513,12 @@ export function PianoOverlay({
               <button
                 type="button"
                 className={`nl-tool-btn ${snapshot.hold ? 'is-accent-active' : ''}`}
-                onClick={() => engine.setHold(!snapshot.hold)}
+                onClick={() => {
+                  const nextHold = !snapshot.hold;
+                  prevHydratedHoldRef.current = nextHold;
+                  engine.setHold(nextHold);
+                  onPreferencesChange?.({ hold: nextHold });
+                }}
                 aria-pressed={snapshot.hold}
               >
                 <Lock size={17} />
@@ -487,7 +559,7 @@ export function PianoOverlay({
                     key={preset.start}
                     type="button"
                     className={`nl-pill-btn ${selected ? 'is-selected' : ''}`}
-                    onClick={() => setStartMidi(preset.start)}
+                    onClick={() => updateStartMidi(preset.start)}
                     aria-pressed={selected}
                   >
                     {preset.label}
@@ -506,7 +578,12 @@ export function PianoOverlay({
                 step={0.05}
                 value={snapshot.volume}
                 aria-label={strings.volume}
-                onChange={(e) => engine.setVolume(Number(e.target.value))}
+                onChange={(e) => {
+                  const nextVol = Math.min(1, Math.max(0, Number(e.target.value)));
+                  prevHydratedVolumeRef.current = nextVol;
+                  engine.setVolume(nextVol);
+                  onPreferencesChange?.({ volume: nextVol });
+                }}
               />
               <span className="nl-slider-bound">{Math.round(snapshot.volume * 100)}%</span>
             </div>

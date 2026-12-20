@@ -1,10 +1,8 @@
 .nl-tool-panel {
-  background: var(--bg-overlay);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: var(--bg-hud);
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+  border-radius: var(--radius-md);
+  box-shadow: var(--panel-shadow);
   color: var(--text-primary);
   padding: 12px 14px;
   display: flex;
@@ -40,21 +38,23 @@
 }
 
 .nl-tool-title {
-  font-weight: 700;
+  font-family: var(--font-display);
+  font-weight: 600;
   font-size: 1rem;
-  letter-spacing: 0.01em;
+  letter-spacing: -0.01em;
 }
 
 .nl-tool-badge {
   display: inline-flex;
   align-items: center;
   padding: 3px 10px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .nl-mono-badge {
@@ -65,13 +65,14 @@
 .nl-pitch-readout-pill {
   display: inline-flex;
   align-items: center;
-  padding: 3px 11px;
-  border-radius: var(--radius-pill);
-  background: var(--accent-muted);
-  border: 1px solid var(--accent-ring);
+  padding: 3px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border-soft);
   color: var(--accent);
+  font-family: var(--font-mono);
   font-weight: 700;
-  font-size: 0.88rem;
+  font-size: 0.85rem;
   font-variant-numeric: tabular-nums;
 }
 
@@ -87,12 +88,13 @@
 .nl-pill-btn {
   min-height: var(--touch-target-min);
   min-width: var(--touch-target-min);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
   font-weight: 600;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
+  font-variant-numeric: tabular-nums;
   padding: 0 12px;
   display: inline-flex;
   align-items: center;
@@ -115,15 +117,17 @@
 .nl-tool-btn-primary {
   background: var(--accent);
   color: var(--text-on-accent);
-  border-color: transparent;
+  border-color: var(--accent);
 }
 
 .nl-tool-btn-primary:hover:not(:disabled) {
   background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 .nl-tool-btn-primary.is-active {
   background: var(--danger);
+  border-color: var(--danger);
   color: #ffffff;
 }
 
@@ -134,9 +138,9 @@
 }
 
 .nl-tool-btn.is-accent-outline {
-  background: var(--accent-muted);
+  background: var(--accent-soft);
   color: var(--accent);
-  border-color: var(--accent-ring);
+  border-color: var(--accent-border-soft);
 }
 
 .nl-tool-btn.is-accent-active {
@@ -146,64 +150,63 @@
 }
 
 .nl-tool-btn.is-saved {
-  background: rgba(86, 184, 129, 0.2);
+  background: var(--success-bg);
   border-color: var(--success);
   color: var(--success);
 }
 
 .nl-saved-pitch-play-btn {
-  background: var(--accent-muted);
-  border-color: var(--accent-ring);
+  background: var(--accent-soft);
+  border-color: var(--accent-border-soft);
   color: var(--accent);
 }
 
-/* Visual Beat Dots */
+/* Visual Beat Cells — Crisp low-glare stage indicators */
 .nl-beat-dots-row {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  padding: 6px 4px;
+  gap: 10px;
+  padding: 4px;
 }
 
 .nl-beat-dot {
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm);
   background: var(--bg-elevated);
-  border: 2px solid var(--border-strong);
+  border: 1px solid var(--border-strong);
   display: flex;
   align-items: center;
   justify-content: center;
   transition:
     transform 80ms cubic-bezier(0.22, 1, 0.36, 1),
     background-color 80ms ease,
-    border-color 80ms ease,
-    box-shadow 80ms ease;
+    border-color 80ms ease;
 }
 
 .nl-beat-dot.is-downbeat {
-  width: 36px;
-  height: 36px;
+  width: 38px;
+  height: 38px;
   border-color: var(--accent-ring);
 }
 
 .nl-beat-dot.is-sub-accent {
-  border-color: var(--accent-muted);
+  border-color: var(--accent-border-soft);
 }
 
 .nl-beat-dot-num {
-  font-size: 0.78rem;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
   font-weight: 700;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .nl-beat-dot.is-active {
-  transform: scale(1.22);
+  transform: scale(1.1);
   background: var(--text-primary);
   border-color: var(--text-primary);
-  box-shadow: 0 0 14px rgba(243, 241, 236, 0.35);
 }
 
 .nl-beat-dot.is-active .nl-beat-dot-num {
@@ -212,14 +215,12 @@
 
 .nl-beat-dot.is-downbeat.is-active {
   background: var(--accent);
-  border-color: var(--accent-hover);
-  box-shadow: 0 0 20px var(--accent-ring);
+  border-color: var(--accent);
 }
 
 .nl-beat-dot.is-sub-accent.is-active {
   background: var(--accent-hover);
-  border-color: var(--accent);
-  box-shadow: 0 0 14px var(--accent-ring);
+  border-color: var(--accent-hover);
 }
 
 /* Metronome Body */
@@ -253,13 +254,15 @@
 }
 
 .nl-bpm-value {
-  font-size: 1.75rem;
-  font-weight: 800;
+  font-family: var(--font-mono);
+  font-size: 1.7rem;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--accent);
 }
 
 .nl-bpm-unit {
+  font-family: var(--font-mono);
   font-size: 0.7rem;
   font-weight: 700;
   letter-spacing: 0.08em;
@@ -271,14 +274,14 @@
   min-height: 50px;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
-  font-size: 0.95rem;
+  font-size: 0.94rem;
 }
 
 .nl-tap-tempo-btn.is-tapped {
-  background: var(--accent-muted);
+  background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent);
-  transform: scale(0.97);
+  transform: scale(0.98);
 }
 
 .nl-slider-row {
@@ -297,10 +300,11 @@
 }
 
 .nl-slider-bound {
-  font-size: 0.8rem;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
-  min-width: 32px;
+  min-width: 34px;
   text-align: center;
 }
 
@@ -334,8 +338,10 @@
 
 .nl-pill-btn {
   padding: 0 12px;
-  border-radius: var(--radius-pill);
-  font-size: 0.86rem;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.84rem;
 }
 
 .nl-pill-btn.is-selected {
@@ -370,10 +376,11 @@
 }
 
 .nl-range-badge {
-  min-width: 80px;
+  min-width: 82px;
   text-align: center;
+  font-family: var(--font-mono);
   font-weight: 700;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   font-variant-numeric: tabular-nums;
   color: var(--accent);
 }
@@ -409,7 +416,7 @@
   overflow-y: hidden;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-strong);
-  background: #101114;
+  background: var(--bg-stage);
   padding: 4px;
 }
 
@@ -437,9 +444,9 @@
   height: 100%;
   padding: 0 2px 10px;
   border-radius: 0 0 var(--radius-sm) var(--radius-sm);
-  background: linear-gradient(180deg, #faf8f2 0%, #ede9df 100%);
-  border: 1px solid #b8b2a4;
-  color: #1c1b18;
+  background: linear-gradient(180deg, #faf8f2 0%, #ece7db 100%);
+  border: 1px solid #b5aea0;
+  color: #17181c;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -452,19 +459,19 @@
 }
 
 .nl-piano-key-white.is-c-key {
-  background: linear-gradient(180deg, #fffdf7 0%, #f3efe4 100%);
+  background: linear-gradient(180deg, #fffdf8 0%, #f3efe4 100%);
 }
 
 .nl-piano-key-white.is-pressed,
 .nl-piano-key-white:active:not(:disabled) {
-  background: linear-gradient(180deg, #f3c669 0%, var(--accent) 100%);
+  background: var(--accent);
   border-color: var(--accent-hover);
   color: var(--text-on-accent);
   transform: translateY(2px);
 }
 
 .nl-key-label-name {
-  font-size: 0.92rem;
+  font-size: 0.9rem;
   font-weight: 800;
   line-height: 1;
 }
@@ -472,6 +479,7 @@
 .nl-key-label-oct {
   font-size: 0.7rem;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   opacity: 0.68;
   line-height: 1;
 }
@@ -493,11 +501,11 @@
   height: 60%;
   min-height: 48px;
   padding: 0 2px 8px;
-  border-radius: 0 0 6px 6px;
-  background: linear-gradient(180deg, #2d2f36 0%, #15161a 100%);
-  border: 1px solid #09090b;
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.55);
-  color: #f3f1ec;
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  background: linear-gradient(180deg, #252932 0%, #111318 100%);
+  border: 1px solid #090a0d;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.45);
+  color: #e2dccd;
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -508,8 +516,8 @@
 
 .nl-piano-key-black.is-pressed,
 .nl-piano-key-black:active:not(:disabled) {
-  background: linear-gradient(180deg, var(--accent-hover) 0%, #b87b14 100%);
-  border-color: var(--accent);
+  background: var(--accent);
+  border-color: var(--accent-hover);
   color: var(--text-on-accent);
   transform: translateX(-50%) translateY(2px);
 }
@@ -537,13 +545,13 @@
   }
 
   .nl-beat-dot {
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
   }
 
   .nl-beat-dot.is-downbeat {
-    width: 32px;
-    height: 32px;
+    width: 34px;
+    height: 34px;
   }
 
   .nl-piano-track {

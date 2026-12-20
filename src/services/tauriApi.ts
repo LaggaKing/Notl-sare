@@ -1,11 +1,16 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
-  DEFAULT_ANNOTATION_TOOL_STATE,
   DEFAULT_APP_SETTINGS,
   IPC_COMMANDS,
+  createDefaultAnnotationPreferences,
   createDefaultAnnotationToolState,
+  createDefaultLibraryNavigationState,
+  createDefaultMetronomePreferences,
+  createDefaultPianoPreferences,
+  createDefaultReaderPreferences,
   type AnnotationItem,
   type AnnotationLayer,
+  type AnnotationPreferences,
   type AnnotationTool,
   type AnnotationToolbarDock,
   type AnnotationToolState,
@@ -21,20 +26,32 @@ import {
   type IpcCommandName,
   type IpcContractMap,
   type LibraryFolder,
+  type LibraryNavigationState,
   type LibraryScanResult,
+  type LibraryScoreFilters,
+  type LibrarySortField,
+  type LibraryTabMode,
+  type MetronomePreferences,
   type NormalizedPoint,
   type NormalizedRect,
   type NoteNaming,
   type PageAnnotations,
   type PaperTint,
+  type PianoPreferences,
+  type ReaderPreferences,
   type ReadingMode,
   type SavedPitch,
   type ScoreFilter,
   type ScoreMetadataPatch,
   type ScoreRecord,
   type Setlist,
+  type SetlistFilters,
   type SetlistItem,
+  type SetlistItemFilters,
+  type SetlistItemSortField,
+  type SetlistSortField,
   type ShapeType,
+  type SortDirection,
   type StampType,
   type StrokeSizePreset,
   type TimeSignature,
@@ -158,6 +175,25 @@ const VALID_ANNOTATION_TOOLS = new Set<AnnotationTool>([
   'text',
 ]);
 const VALID_SIZE_PRESETS = new Set<StrokeSizePreset>(['s', 'm', 'l']);
+const VALID_SORT_DIRECTIONS = new Set<SortDirection>(['asc', 'desc']);
+const VALID_LIBRARY_TABS = new Set<LibraryTabMode>(['scores', 'setlists']);
+const VALID_LIBRARY_SORT_FIELDS = new Set<LibrarySortField>(['title', 'recent', 'pages', 'bpm']);
+const VALID_SETLIST_SORT_FIELDS = new Set<SetlistSortField>(['name', 'created', 'count']);
+const VALID_SETLIST_ITEM_SORT_FIELDS = new Set<SetlistItemSortField>([
+  'position',
+  'title',
+  'recent',
+  'pages',
+  'bpm',
+]);
+const VALID_SETLIST_SOURCES = new Set<SetlistFilters['source']>(['all', 'folder', 'manual']);
+const VALID_SETLIST_EMPTINESS = new Set<SetlistFilters['emptiness']>([
+  'all',
+  'non_empty',
+  'empty',
+]);
+const MAX_SEARCH_QUERY_LEN = 200;
+const MAX_FILTER_LIST_LEN = 100;
 const VALID_STAMP_TYPES = new Set<StampType>([
   'breath',
   'no_breath',
@@ -1277,6 +1313,206 @@ function normalizeAnnotationToolState(raw: unknown): AnnotationToolState {
   };
 }
 
+function normalizeStringArray(raw: unknown, maxItems = MAX_FILTER_LIST_LEN): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim().slice(0, MAX_STRING_MED);
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function normalizeSortConfig<T extends string>(
+  raw: unknown,
+  validFields: Set<T>,
+  fallback: { field: T; dir: SortDirection },
+): { field: T; dir: SortDirection } {
+  if (!isPlainObject(raw)) {
+    return { ...fallback };
+  }
+  const field =
+    typeof raw.field === 'string' && validFields.has(raw.field as T)
+      ? (raw.field as T)
+      : fallback.field;
+  const dir =
+    typeof raw.dir === 'string' && VALID_SORT_DIRECTIONS.has(raw.dir as SortDirection)
+      ? (raw.dir as SortDirection)
+      : fallback.dir;
+  return { field, dir };
+}
+
+function normalizeLibraryNavigation(raw: unknown): LibraryNavigationState {
+  const defaults = createDefaultLibraryNavigationState();
+  if (!isPlainObject(raw)) {
+    return defaults;
+  }
+  const rawLibFilters = isPlainObject(raw.libraryFilters) ? raw.libraryFilters : {};
+  const libraryFilters: LibraryScoreFilters = {
+    favorites:
+      typeof rawLibFilters.favorites === 'boolean'
+        ? rawLibFilters.favorites
+        : defaults.libraryFilters.favorites,
+    recent:
+      typeof rawLibFilters.recent === 'boolean'
+        ? rawLibFilters.recent
+        : defaults.libraryFilters.recent,
+    hasPitch:
+      typeof rawLibFilters.hasPitch === 'boolean'
+        ? rawLibFilters.hasPitch
+        : defaults.libraryFilters.hasPitch,
+    hasBpm:
+      typeof rawLibFilters.hasBpm === 'boolean'
+        ? rawLibFilters.hasBpm
+        : defaults.libraryFilters.hasBpm,
+    tags: normalizeStringArray(rawLibFilters.tags),
+    folders: normalizeStringArray(rawLibFilters.folders),
+  };
+
+  const rawSlFilters = isPlainObject(raw.setlistFilters) ? raw.setlistFilters : {};
+  const setlistFilters: SetlistFilters = {
+    source:
+      typeof rawSlFilters.source === 'string' &&
+      VALID_SETLIST_SOURCES.has(rawSlFilters.source as SetlistFilters['source'])
+        ? (rawSlFilters.source as SetlistFilters['source'])
+        : defaults.setlistFilters.source,
+    emptiness:
+      typeof rawSlFilters.emptiness === 'string' &&
+      VALID_SETLIST_EMPTINESS.has(rawSlFilters.emptiness as SetlistFilters['emptiness'])
+        ? (rawSlFilters.emptiness as SetlistFilters['emptiness'])
+        : defaults.setlistFilters.emptiness,
+  };
+
+  const rawSlItemFilters = isPlainObject(raw.setlistItemFilters)
+    ? raw.setlistItemFilters
+    : {};
+  const setlistItemFilters: SetlistItemFilters = {
+    favorites:
+      typeof rawSlItemFilters.favorites === 'boolean'
+        ? rawSlItemFilters.favorites
+        : defaults.setlistItemFilters.favorites,
+    hasPitch:
+      typeof rawSlItemFilters.hasPitch === 'boolean'
+        ? rawSlItemFilters.hasPitch
+        : defaults.setlistItemFilters.hasPitch,
+    hasBpm:
+      typeof rawSlItemFilters.hasBpm === 'boolean'
+        ? rawSlItemFilters.hasBpm
+        : defaults.setlistItemFilters.hasBpm,
+    tags: normalizeStringArray(rawSlItemFilters.tags),
+  };
+
+  const selectedSetlistId =
+    typeof raw.selectedSetlistId === 'string' && raw.selectedSetlistId.trim()
+      ? raw.selectedSetlistId.trim().slice(0, MAX_STRING_SHORT)
+      : null;
+
+  const searchQuery =
+    typeof raw.searchQuery === 'string'
+      ? raw.searchQuery.slice(0, MAX_SEARCH_QUERY_LEN)
+      : defaults.searchQuery;
+
+  return {
+    activeTab:
+      typeof raw.activeTab === 'string' && VALID_LIBRARY_TABS.has(raw.activeTab as LibraryTabMode)
+        ? (raw.activeTab as LibraryTabMode)
+        : defaults.activeTab,
+    selectedSetlistId,
+    searchQuery,
+    librarySort: normalizeSortConfig(raw.librarySort, VALID_LIBRARY_SORT_FIELDS, defaults.librarySort),
+    libraryFilters,
+    setlistSort: normalizeSortConfig(raw.setlistSort, VALID_SETLIST_SORT_FIELDS, defaults.setlistSort),
+    setlistFilters,
+    setlistItemSort: normalizeSortConfig(
+      raw.setlistItemSort,
+      VALID_SETLIST_ITEM_SORT_FIELDS,
+      defaults.setlistItemSort,
+    ),
+    setlistItemFilters,
+  };
+}
+
+function normalizeReaderPreferences(raw: unknown): ReaderPreferences {
+  const defaults = createDefaultReaderPreferences();
+  if (!isPlainObject(raw)) {
+    return defaults;
+  }
+  const zoomScale =
+    typeof raw.zoomScale === 'number' && Number.isFinite(raw.zoomScale)
+      ? Math.min(4, Math.max(1, raw.zoomScale))
+      : defaults.zoomScale;
+  const halfPageMode =
+    typeof raw.halfPageMode === 'boolean' ? raw.halfPageMode : defaults.halfPageMode;
+  return { zoomScale, halfPageMode };
+}
+
+function normalizeAnnotationPreferences(raw: unknown): AnnotationPreferences {
+  const defaults = createDefaultAnnotationPreferences();
+  if (!isPlainObject(raw)) {
+    return defaults;
+  }
+  return {
+    showAllAnnotations:
+      typeof raw.showAllAnnotations === 'boolean'
+        ? raw.showAllAnnotations
+        : defaults.showAllAnnotations,
+    activeLayerId:
+      typeof raw.activeLayerId === 'string' && raw.activeLayerId.trim()
+        ? raw.activeLayerId.trim().slice(0, MAX_STRING_SHORT)
+        : defaults.activeLayerId,
+    toolbarCollapsed:
+      typeof raw.toolbarCollapsed === 'boolean'
+        ? raw.toolbarCollapsed
+        : defaults.toolbarCollapsed,
+  };
+}
+
+function normalizeMetronomePreferences(raw: unknown): MetronomePreferences {
+  const defaults = createDefaultMetronomePreferences();
+  if (!isPlainObject(raw)) {
+    return defaults;
+  }
+  const bpm =
+    typeof raw.bpm === 'number' && Number.isFinite(raw.bpm)
+      ? Math.min(240, Math.max(30, Math.round(raw.bpm)))
+      : defaults.bpm;
+  const timeSignature =
+    typeof raw.timeSignature === 'string' &&
+    VALID_TIME_SIGNATURES.has(raw.timeSignature as TimeSignature)
+      ? (raw.timeSignature as TimeSignature)
+      : defaults.timeSignature;
+  const audible = typeof raw.audible === 'boolean' ? raw.audible : defaults.audible;
+  const volume =
+    typeof raw.volume === 'number' && Number.isFinite(raw.volume)
+      ? Math.min(1, Math.max(0, raw.volume))
+      : defaults.volume;
+  const collapsed = typeof raw.collapsed === 'boolean' ? raw.collapsed : defaults.collapsed;
+  return { bpm, timeSignature, audible, volume, collapsed };
+}
+
+function normalizePianoPreferences(raw: unknown): PianoPreferences {
+  const defaults = createDefaultPianoPreferences();
+  if (!isPlainObject(raw)) {
+    return defaults;
+  }
+  const startMidi =
+    typeof raw.startMidi === 'number' && Number.isFinite(raw.startMidi)
+      ? Math.min(72, Math.max(24, Math.round(raw.startMidi)))
+      : defaults.startMidi;
+  const volume =
+    typeof raw.volume === 'number' && Number.isFinite(raw.volume)
+      ? Math.min(1, Math.max(0, raw.volume))
+      : defaults.volume;
+  const hold = typeof raw.hold === 'boolean' ? raw.hold : defaults.hold;
+  const collapsed = typeof raw.collapsed === 'boolean' ? raw.collapsed : defaults.collapsed;
+  return { startMidi, volume, hold, collapsed };
+}
+
 function normalizeAppSettings(raw: unknown): AppSettings {
   const src = isPlainObject(raw) ? raw : {};
   const rawPitch = src.referencePitchHz;
@@ -1338,6 +1574,11 @@ function normalizeAppSettings(raw: unknown): AppSettings {
         ? (src.annotationToolbarDock as AnnotationToolbarDock)
         : DEFAULT_APP_SETTINGS.annotationToolbarDock,
     annotationToolState: normalizeAnnotationToolState(src.annotationToolState),
+    libraryNavigation: normalizeLibraryNavigation(src.libraryNavigation),
+    readerPreferences: normalizeReaderPreferences(src.readerPreferences),
+    annotationPreferences: normalizeAnnotationPreferences(src.annotationPreferences),
+    metronomePreferences: normalizeMetronomePreferences(src.metronomePreferences),
+    pianoPreferences: normalizePianoPreferences(src.pianoPreferences),
   };
 }
 
@@ -1526,10 +1767,19 @@ export async function exportBackupJson(): Promise<string> {
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null),
   }));
 
+  const portableSettings: AppSettings = {
+    ...settings,
+    libraryNavigation: {
+      ...settings.libraryNavigation,
+      activeTab: 'scores',
+      selectedSetlistId: null,
+    },
+  };
+
   const payload: NotlSareBackupV1 = {
     version: 1,
     exportedAt: new Date().toISOString(),
-    settings,
+    settings: portableSettings,
     scores: scoreEntries,
     setlists: setlistEntries,
   };
@@ -1782,13 +2032,317 @@ function validateAnnotationToolState(val: unknown): AnnotationToolState {
   return next;
 }
 
+function validateBooleanField(val: unknown, label: string): boolean {
+  if (typeof val !== 'boolean') {
+    throw new Error(`Invalid ${label}`);
+  }
+  return val;
+}
+
+function validateStringArrayField(val: unknown, label: string): string[] {
+  if (!Array.isArray(val) || val.length > MAX_FILTER_LIST_LEN) {
+    throw new Error(`Invalid ${label}`);
+  }
+  return val.map((entry, idx) =>
+    assertBoundedString(entry, `${label}[${idx}]`, MAX_STRING_MED),
+  );
+}
+
+function validateSortConfigField<T extends string>(
+  val: unknown,
+  validFields: Set<T>,
+  fallback: { field: T; dir: SortDirection },
+  label: string,
+): { field: T; dir: SortDirection } {
+  if (!isPlainObject(val)) {
+    throw new Error(`Invalid ${label}`);
+  }
+  const next = { ...fallback };
+  if (val.field !== undefined) {
+    if (typeof val.field !== 'string' || !validFields.has(val.field as T)) {
+      throw new Error(`Invalid ${label}.field`);
+    }
+    next.field = val.field as T;
+  }
+  if (val.dir !== undefined) {
+    if (typeof val.dir !== 'string' || !VALID_SORT_DIRECTIONS.has(val.dir as SortDirection)) {
+      throw new Error(`Invalid ${label}.dir`);
+    }
+    next.dir = val.dir as SortDirection;
+  }
+  return next;
+}
+
+function validateLibraryNavigation(val: unknown): LibraryNavigationState {
+  if (!isPlainObject(val)) {
+    throw new Error('Invalid settings.libraryNavigation');
+  }
+  const next = createDefaultLibraryNavigationState();
+  if (val.activeTab !== undefined) {
+    if (typeof val.activeTab !== 'string' || !VALID_LIBRARY_TABS.has(val.activeTab as LibraryTabMode)) {
+      throw new Error('Invalid settings.libraryNavigation.activeTab');
+    }
+    next.activeTab = val.activeTab as LibraryTabMode;
+  }
+  if (val.selectedSetlistId !== undefined) {
+    if (val.selectedSetlistId === null) {
+      next.selectedSetlistId = null;
+    } else {
+      const id = assertBoundedString(
+        val.selectedSetlistId,
+        'settings.libraryNavigation.selectedSetlistId',
+        MAX_STRING_SHORT,
+      ).trim();
+      next.selectedSetlistId = id || null;
+    }
+  }
+  if (val.searchQuery !== undefined) {
+    next.searchQuery = assertBoundedString(
+      val.searchQuery,
+      'settings.libraryNavigation.searchQuery',
+      MAX_STRING_MED,
+    ).slice(0, MAX_SEARCH_QUERY_LEN);
+  }
+  if (val.librarySort !== undefined) {
+    next.librarySort = validateSortConfigField(
+      val.librarySort,
+      VALID_LIBRARY_SORT_FIELDS,
+      next.librarySort,
+      'settings.libraryNavigation.librarySort',
+    );
+  }
+  if (val.libraryFilters !== undefined) {
+    if (!isPlainObject(val.libraryFilters)) {
+      throw new Error('Invalid settings.libraryNavigation.libraryFilters');
+    }
+    const lf = val.libraryFilters;
+    if (lf.favorites !== undefined) {
+      next.libraryFilters.favorites = validateBooleanField(
+        lf.favorites,
+        'settings.libraryNavigation.libraryFilters.favorites',
+      );
+    }
+    if (lf.recent !== undefined) {
+      next.libraryFilters.recent = validateBooleanField(
+        lf.recent,
+        'settings.libraryNavigation.libraryFilters.recent',
+      );
+    }
+    if (lf.hasPitch !== undefined) {
+      next.libraryFilters.hasPitch = validateBooleanField(
+        lf.hasPitch,
+        'settings.libraryNavigation.libraryFilters.hasPitch',
+      );
+    }
+    if (lf.hasBpm !== undefined) {
+      next.libraryFilters.hasBpm = validateBooleanField(
+        lf.hasBpm,
+        'settings.libraryNavigation.libraryFilters.hasBpm',
+      );
+    }
+    if (lf.tags !== undefined) {
+      next.libraryFilters.tags = validateStringArrayField(
+        lf.tags,
+        'settings.libraryNavigation.libraryFilters.tags',
+      );
+    }
+    if (lf.folders !== undefined) {
+      next.libraryFilters.folders = validateStringArrayField(
+        lf.folders,
+        'settings.libraryNavigation.libraryFilters.folders',
+      );
+    }
+  }
+  if (val.setlistSort !== undefined) {
+    next.setlistSort = validateSortConfigField(
+      val.setlistSort,
+      VALID_SETLIST_SORT_FIELDS,
+      next.setlistSort,
+      'settings.libraryNavigation.setlistSort',
+    );
+  }
+  if (val.setlistFilters !== undefined) {
+    if (!isPlainObject(val.setlistFilters)) {
+      throw new Error('Invalid settings.libraryNavigation.setlistFilters');
+    }
+    const sf = val.setlistFilters;
+    if (sf.source !== undefined) {
+      if (
+        typeof sf.source !== 'string' ||
+        !VALID_SETLIST_SOURCES.has(sf.source as SetlistFilters['source'])
+      ) {
+        throw new Error('Invalid settings.libraryNavigation.setlistFilters.source');
+      }
+      next.setlistFilters.source = sf.source as SetlistFilters['source'];
+    }
+    if (sf.emptiness !== undefined) {
+      if (
+        typeof sf.emptiness !== 'string' ||
+        !VALID_SETLIST_EMPTINESS.has(sf.emptiness as SetlistFilters['emptiness'])
+      ) {
+        throw new Error('Invalid settings.libraryNavigation.setlistFilters.emptiness');
+      }
+      next.setlistFilters.emptiness = sf.emptiness as SetlistFilters['emptiness'];
+    }
+  }
+  if (val.setlistItemSort !== undefined) {
+    next.setlistItemSort = validateSortConfigField(
+      val.setlistItemSort,
+      VALID_SETLIST_ITEM_SORT_FIELDS,
+      next.setlistItemSort,
+      'settings.libraryNavigation.setlistItemSort',
+    );
+  }
+  if (val.setlistItemFilters !== undefined) {
+    if (!isPlainObject(val.setlistItemFilters)) {
+      throw new Error('Invalid settings.libraryNavigation.setlistItemFilters');
+    }
+    const sif = val.setlistItemFilters;
+    if (sif.favorites !== undefined) {
+      next.setlistItemFilters.favorites = validateBooleanField(
+        sif.favorites,
+        'settings.libraryNavigation.setlistItemFilters.favorites',
+      );
+    }
+    if (sif.hasPitch !== undefined) {
+      next.setlistItemFilters.hasPitch = validateBooleanField(
+        sif.hasPitch,
+        'settings.libraryNavigation.setlistItemFilters.hasPitch',
+      );
+    }
+    if (sif.hasBpm !== undefined) {
+      next.setlistItemFilters.hasBpm = validateBooleanField(
+        sif.hasBpm,
+        'settings.libraryNavigation.setlistItemFilters.hasBpm',
+      );
+    }
+    if (sif.tags !== undefined) {
+      next.setlistItemFilters.tags = validateStringArrayField(
+        sif.tags,
+        'settings.libraryNavigation.setlistItemFilters.tags',
+      );
+    }
+  }
+  return next;
+}
+
+function validateReaderPreferences(val: unknown): ReaderPreferences {
+  if (!isPlainObject(val)) {
+    throw new Error('Invalid settings.readerPreferences');
+  }
+  const next = createDefaultReaderPreferences();
+  if (val.zoomScale !== undefined) {
+    const z = assertFiniteNumber(val.zoomScale, 'settings.readerPreferences.zoomScale');
+    next.zoomScale = Math.min(4, Math.max(1, z));
+  }
+  if (val.halfPageMode !== undefined) {
+    if (val.halfPageMode !== null && typeof val.halfPageMode !== 'boolean') {
+      throw new Error('Invalid settings.readerPreferences.halfPageMode');
+    }
+    next.halfPageMode = val.halfPageMode as boolean | null;
+  }
+  return next;
+}
+
+function validateAnnotationPreferences(val: unknown): AnnotationPreferences {
+  if (!isPlainObject(val)) {
+    throw new Error('Invalid settings.annotationPreferences');
+  }
+  const next = createDefaultAnnotationPreferences();
+  if (val.showAllAnnotations !== undefined) {
+    next.showAllAnnotations = validateBooleanField(
+      val.showAllAnnotations,
+      'settings.annotationPreferences.showAllAnnotations',
+    );
+  }
+  if (val.activeLayerId !== undefined) {
+    const layerId = assertBoundedString(
+      val.activeLayerId,
+      'settings.annotationPreferences.activeLayerId',
+      MAX_STRING_SHORT,
+    ).trim();
+    next.activeLayerId = layerId || 'default';
+  }
+  if (val.toolbarCollapsed !== undefined) {
+    next.toolbarCollapsed = validateBooleanField(
+      val.toolbarCollapsed,
+      'settings.annotationPreferences.toolbarCollapsed',
+    );
+  }
+  return next;
+}
+
+function validateMetronomePreferences(val: unknown): MetronomePreferences {
+  if (!isPlainObject(val)) {
+    throw new Error('Invalid settings.metronomePreferences');
+  }
+  const next = createDefaultMetronomePreferences();
+  if (val.bpm !== undefined) {
+    const bpm = assertFiniteNumber(val.bpm, 'settings.metronomePreferences.bpm');
+    next.bpm = Math.min(240, Math.max(30, Math.round(bpm)));
+  }
+  if (val.timeSignature !== undefined) {
+    if (
+      typeof val.timeSignature !== 'string' ||
+      !VALID_TIME_SIGNATURES.has(val.timeSignature as TimeSignature)
+    ) {
+      throw new Error('Invalid settings.metronomePreferences.timeSignature');
+    }
+    next.timeSignature = val.timeSignature as TimeSignature;
+  }
+  if (val.audible !== undefined) {
+    next.audible = validateBooleanField(
+      val.audible,
+      'settings.metronomePreferences.audible',
+    );
+  }
+  if (val.volume !== undefined) {
+    const vol = assertFiniteNumber(val.volume, 'settings.metronomePreferences.volume');
+    next.volume = Math.min(1, Math.max(0, vol));
+  }
+  if (val.collapsed !== undefined) {
+    next.collapsed = validateBooleanField(
+      val.collapsed,
+      'settings.metronomePreferences.collapsed',
+    );
+  }
+  return next;
+}
+
+function validatePianoPreferences(val: unknown): PianoPreferences {
+  if (!isPlainObject(val)) {
+    throw new Error('Invalid settings.pianoPreferences');
+  }
+  const next = createDefaultPianoPreferences();
+  if (val.startMidi !== undefined) {
+    const startMidi = assertFiniteNumber(val.startMidi, 'settings.pianoPreferences.startMidi');
+    next.startMidi = Math.min(72, Math.max(24, Math.round(startMidi)));
+  }
+  if (val.volume !== undefined) {
+    const vol = assertFiniteNumber(val.volume, 'settings.pianoPreferences.volume');
+    next.volume = Math.min(1, Math.max(0, vol));
+  }
+  if (val.hold !== undefined) {
+    next.hold = validateBooleanField(val.hold, 'settings.pianoPreferences.hold');
+  }
+  if (val.collapsed !== undefined) {
+    next.collapsed = validateBooleanField(val.collapsed, 'settings.pianoPreferences.collapsed');
+  }
+  return next;
+}
+
 function validateSettings(val: unknown): AppSettings {
   if (!isPlainObject(val)) {
     throw new Error('Invalid settings object in backup');
   }
   const next: AppSettings = {
     ...DEFAULT_APP_SETTINGS,
-    annotationToolState: { ...DEFAULT_ANNOTATION_TOOL_STATE },
+    annotationToolState: createDefaultAnnotationToolState(),
+    libraryNavigation: createDefaultLibraryNavigationState(),
+    readerPreferences: createDefaultReaderPreferences(),
+    annotationPreferences: createDefaultAnnotationPreferences(),
+    metronomePreferences: createDefaultMetronomePreferences(),
+    pianoPreferences: createDefaultPianoPreferences(),
   };
   if (val.language !== undefined) {
     if (typeof val.language !== 'string' || !VALID_LANGUAGES.has(val.language as AppLanguage)) {
@@ -1866,6 +2420,21 @@ function validateSettings(val: unknown): AppSettings {
   }
   if (val.annotationToolState !== undefined) {
     next.annotationToolState = validateAnnotationToolState(val.annotationToolState);
+  }
+  if (val.libraryNavigation !== undefined) {
+    next.libraryNavigation = validateLibraryNavigation(val.libraryNavigation);
+  }
+  if (val.readerPreferences !== undefined) {
+    next.readerPreferences = validateReaderPreferences(val.readerPreferences);
+  }
+  if (val.annotationPreferences !== undefined) {
+    next.annotationPreferences = validateAnnotationPreferences(val.annotationPreferences);
+  }
+  if (val.metronomePreferences !== undefined) {
+    next.metronomePreferences = validateMetronomePreferences(val.metronomePreferences);
+  }
+  if (val.pianoPreferences !== undefined) {
+    next.pianoPreferences = validatePianoPreferences(val.pianoPreferences);
   }
   return next;
 }

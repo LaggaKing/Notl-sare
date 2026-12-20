@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { PDFDict, PDFDocument, PDFName, PDFNumber } from 'pdf-lib';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/App';
@@ -122,7 +122,8 @@ function findOpacityRangeInput(root: ParentNode): HTMLInputElement | null {
   ) as HTMLInputElement[];
   if (inputs.length === 0) return null;
   const labeled = inputs.find((el) => {
-    const label = `${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('title') ?? ''} ${el.className}`;
+    const tooltip = el.getAttribute('data-tooltip') ?? el.closest('[data-tooltip]')?.getAttribute('data-tooltip') ?? el.getAttribute('title') ?? '';
+    const label = `${el.getAttribute('aria-label') ?? ''} ${tooltip} ${el.className}`;
     return /opacit|transparen/i.test(label);
   });
   return labeled ?? inputs[0] ?? null;
@@ -1434,7 +1435,8 @@ describe('Tier 1 — F3: Settings UI for Reading Mode & 2-Finger Gestures', () =
     );
     expect(hudButtons.length).toBeGreaterThan(4);
     for (const btn of hudButtons) {
-      const label = `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''} ${btn.getAttribute('title') ?? ''}`;
+      const tooltip = btn.getAttribute('data-tooltip') ?? btn.closest('[data-tooltip]')?.getAttribute('data-tooltip') ?? btn.getAttribute('title') ?? '';
+      const label = `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''} ${tooltip}`;
       expect(label).not.toMatch(/skroll|scroll|läsläge|reading mode/i);
     }
     app.unmount();
@@ -1581,6 +1583,79 @@ describe('Tier 2 — F3: Settings UI Edge Cases & State Synchronization', () => 
     expect(
       screen.getByRole('switch', { name: /2-finger gestures/i }).getAttribute('aria-checked'),
     ).toBe('false');
+    app.unmount();
+  });
+
+  it('grays out swipe, tap zones, and half-page default in vertical/horizontal scroll modes with combined description + disabled reason tooltip', async () => {
+    const app = await renderAppReady();
+    fireEvent.click(screen.getByLabelText('Inställningar'));
+
+    // Toggle halfPageDefault ON in page mode so we can verify its saved boolean state is preserved
+    const halfPageToggleBefore = screen.getByRole('switch', { name: /Halvsidesskift som standard/i }) as HTMLButtonElement;
+    expect(halfPageToggleBefore.disabled).toBe(false);
+    await act(async () => {
+      fireEvent.click(halfPageToggleBefore);
+    });
+    expect(halfPageToggleBefore.getAttribute('aria-checked')).toBe('true');
+
+    for (const [modeLabel, expectedDescCheck] of [
+      ['Vertikal skroll', /Vertikal skroll/],
+      ['Horisontell skroll', /Horisontell skroll/],
+    ] as const) {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: modeLabel }));
+      });
+
+      const scrollIncompatible = [
+        {
+          name: /Svep för att bläddra/i,
+          desc: /Bläddra mellan sidor genom att svepa/i,
+        },
+        {
+          name: /Tryckzoner/i,
+          desc: /Tryck på vänster eller höger kant/i,
+        },
+        {
+          name: /Halvsidesskift som standard/i,
+          desc: /Aktiverar halvsidesskift som standard/i,
+        },
+      ];
+
+      for (const item of scrollIncompatible) {
+        const toggle = screen.getByRole('switch', { name: item.name }) as HTMLButtonElement;
+        expect(toggle.disabled).toBe(true);
+        expect(toggle.classList.contains('is-disabled')).toBe(true);
+
+        const anchor = toggle.closest('[data-tooltip]') as HTMLElement;
+        expect(anchor).not.toBeNull();
+        fireEvent.mouseEnter(anchor);
+        const tooltip = screen.getByRole('tooltip');
+        expect(tooltip.textContent).toMatch(item.desc);
+        expect(tooltip.textContent).toMatch(/Inaktiverad eftersom Läsläge är inställt på/i);
+        expect(tooltip.textContent).toMatch(expectedDescCheck);
+        fireEvent.mouseLeave(anchor);
+      }
+
+      // Saved boolean values were NOT mutated
+      expect(
+        screen.getByRole('switch', { name: /Halvsidesskift som standard/i }).getAttribute('aria-checked'),
+      ).toBe('true');
+      expect((await getSettings()).halfPageModeDefault).toBe(true);
+    }
+
+    // Switch back to Sida för sida -> all three re-enabled with saved state preserved
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Sida för sida' }));
+    });
+    for (const name of [/Svep för att bläddra/i, /Tryckzoner/i, /Halvsidesskift som standard/i]) {
+      const toggle = screen.getByRole('switch', { name }) as HTMLButtonElement;
+      expect(toggle.disabled).toBe(false);
+      expect(toggle.classList.contains('is-disabled')).toBe(false);
+    }
+    expect(
+      screen.getByRole('switch', { name: /Halvsidesskift som standard/i }).getAttribute('aria-checked'),
+    ).toBe('true');
+
     app.unmount();
   });
 });
@@ -2883,5 +2958,193 @@ describe('Tier 2 — F5: Canvas & PDF Export Opacity Edge Cases', () => {
 
     expect(container.querySelectorAll('.notl-sare-annotation-svg')).toHaveLength(0);
     expect(container.textContent).not.toContain('Hidden Note');
+  });
+
+  it('persists annotationPreferences (showAllAnnotations, activeLayerId, toolbarCollapsed), metronomePreferences, and pianoPreferences across <App /> remount', async () => {
+    const score = await registerBrowserScore({
+      filename: 'r5-tools-anns.pdf',
+      title: 'R5 Tools & Annotations',
+      pageCount: 2,
+    });
+
+    const first = await renderAppReady({ pageCount: 2, waitForText: 'R5 Tools & Annotations' });
+    await openFirstScoreIntoAnnotationMode(first.container);
+
+    // 1. Add a second layer (which sets activeLayerId to the new layer) and toggle showAllAnnotations OFF
+    fireEvent.click(screen.getByLabelText('Lager'));
+    await waitFor(() => {
+      expect(screen.getByText('Nytt lager')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText('Nytt lager'));
+    await waitFor(async () => {
+      expect((await getSettings()).annotationPreferences.activeLayerId).not.toBe('default');
+    });
+    const customLayerId = (await getSettings()).annotationPreferences.activeLayerId;
+
+    // Close layers popover and hide all annotations
+    fireEvent.click(screen.getByRole('button', { name: 'Lager' }));
+    fireEvent.click(screen.getByLabelText('Dölj anteckningar'));
+    expect((await getSettings()).annotationPreferences.showAllAnnotations).toBe(false);
+
+    // Collapse annotation toolbar
+    fireEvent.click(screen.getByLabelText('Minimera verktygsrad'));
+    expect((await getSettings()).annotationPreferences.toolbarCollapsed).toBe(true);
+    fireEvent.click(screen.getByText('Klar'));
+
+    // 2. Open Metronome (score has no saved BPM): adjust BPM, time sig, audible, volume, collapsed
+    fireEvent.click(screen.getByText('Metronom'));
+    const metroPanel = first.container.querySelector('.nl-metronome-overlay') as HTMLElement;
+    fireEvent.click(within(metroPanel).getByLabelText('Öka tempo'));
+    fireEvent.click(within(metroPanel).getByLabelText('Öka tempo'));
+    fireEvent.click(within(metroPanel).getByRole('button', { name: '3/4' }));
+    fireEvent.click(within(metroPanel).getByLabelText('Ljud på/av'));
+    const metroVolSlider = within(metroPanel).getByLabelText('Volym') as HTMLInputElement;
+    fireEvent.change(metroVolSlider, { target: { value: '0.45' } });
+    fireEvent.click(within(metroPanel).getByLabelText('Minimera'));
+
+    // 3. Open Piano: shift octave up, enable Hold, adjust volume, collapse
+    fireEvent.click(screen.getByText('Startton / Piano'));
+    const pianoPanel = first.container.querySelector('.nl-piano-overlay') as HTMLElement;
+    fireEvent.click(within(pianoPanel).getByLabelText('Högre oktav'));
+    fireEvent.click(within(pianoPanel).getByText('Håll ton / Ackord'));
+    const pianoVolSlider = within(pianoPanel).getByLabelText('Volym') as HTMLInputElement;
+    fireEvent.change(pianoVolSlider, { target: { value: '0.35' } });
+    fireEvent.click(within(pianoPanel).getByLabelText('Minimera'));
+
+    // Unmount flushes any debounced volume slider saves
+    first.unmount();
+
+    const persisted = await getSettings();
+    expect(persisted.annotationPreferences).toEqual({
+      showAllAnnotations: false,
+      activeLayerId: customLayerId,
+      toolbarCollapsed: true,
+    });
+    expect(persisted.metronomePreferences).toEqual({
+      bpm: 102,
+      timeSignature: '3/4',
+      audible: true,
+      volume: 0.45,
+      collapsed: true,
+    });
+    expect(persisted.pianoPreferences).toEqual({
+      startMidi: 48,
+      volume: 0.35,
+      hold: true,
+      collapsed: true,
+    });
+
+    // Remount <App /> and verify full UI restoration
+    const second = await renderAppReady({ pageCount: 2, waitForText: 'R5 Tools & Annotations' });
+    await openFirstScoreIntoAnnotationMode(second.container);
+
+    expect(
+      second.container.querySelector('.notl-sare-ann-toolbar--collapsed'),
+    ).not.toBeNull();
+    fireEvent.click(screen.getByLabelText('Visa verktygsrad'));
+    expect(screen.getByLabelText('Visa anteckningar').getAttribute('aria-pressed')).toBe('false');
+    expect((await getPageAnnotations(score.id, 1)).layers.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(screen.getByText('Klar'));
+
+    fireEvent.click(screen.getByText('Metronom'));
+    const metroPanel2 = second.container.querySelector('.nl-metronome-overlay') as HTMLElement;
+    expect(within(metroPanel2).getByText('102 BPM')).toBeTruthy();
+    expect(within(metroPanel2).getByText('Ljud på')).toBeTruthy();
+    expect(within(metroPanel2).getByLabelText('Expandera')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Startton / Piano'));
+    const pianoPanel2 = second.container.querySelector('.nl-piano-overlay') as HTMLElement;
+    fireEvent.click(within(pianoPanel2).getByLabelText('Expandera'));
+    expect(within(pianoPanel2).getByText('C3 – G4')).toBeTruthy();
+    expect(
+      within(pianoPanel2)
+        .getByText('Håll ton / Ackord')
+        .closest('button')!
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    second.unmount();
+  });
+
+  it('persists readerPreferences (zoomScale and halfPageMode) across <App /> reload/remount and resets zoomScale to 1 via Återställ zoom', async () => {
+    await registerBrowserScore({
+      filename: 'r5-reader-prefs.pdf',
+      title: 'R5 Reader Prefs',
+      pageCount: 3,
+    });
+
+    const first = await renderAppReady({ pageCount: 3, waitForText: 'R5 Reader Prefs' });
+    fireEvent.click(first.container.querySelector('.score-card-open')!);
+    await waitFor(() => {
+      expect(first.container.querySelector('.reader-stage')).not.toBeNull();
+      expect(first.container.querySelector('.reader-loading-state')).toBeNull();
+    });
+
+    const stage = first.container.querySelector('.reader-stage') as HTMLElement;
+
+    // 1. Zoom in via Ctrl+wheel bursts (~1.76x)
+    for (let i = 0; i < 5; i += 1) {
+      stage.dispatchEvent(
+        new WheelEvent('wheel', {
+          bubbles: true,
+          cancelable: true,
+          ctrlKey: true,
+          deltaY: -120,
+          clientX: 400,
+          clientY: 500,
+        }),
+      );
+    }
+
+    // 2. Open HUD and toggle Halvsidesskift ON
+    act(() => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Halvsidesskift')).toBeTruthy();
+    });
+    const halfBtn1 = screen.getByText('Halvsidesskift').closest('button')!;
+    expect(halfBtn1.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(halfBtn1);
+    expect(halfBtn1.getAttribute('aria-pressed')).toBe('true');
+
+    // Unmount flushes debounced zoomScale and persists both preferences
+    first.unmount();
+
+    const persisted = await getSettings();
+    expect(persisted.readerPreferences.zoomScale).toBeCloseTo(Math.pow(1.12, 5), 3);
+    expect(persisted.readerPreferences.halfPageMode).toBe(true);
+
+    // Remount <App /> and reopen score -> both zoomScale and halfPageMode are hydrated
+    const second = await renderAppReady({ pageCount: 3, waitForText: 'R5 Reader Prefs' });
+    fireEvent.click(second.container.querySelector('.score-card-open')!);
+    await waitFor(() => {
+      expect(second.container.querySelector('.reader-transform-layer')).not.toBeNull();
+      expect(second.container.querySelector('.reader-loading-state')).toBeNull();
+    });
+
+    const layer = second.container.querySelector('.reader-transform-layer') as HTMLElement;
+    expect(layer.style.transform).toContain(
+      `scale(${persisted.readerPreferences.zoomScale})`,
+    );
+
+    act(() => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Halvsidesskift')).toBeTruthy();
+    });
+    expect(
+      screen.getByText('Halvsidesskift').closest('button')!.getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    // Clicking Återställ zoom resets scale to 1 and persists zoomScale = 1
+    fireEvent.click(screen.getByText(/Återställ zoom/i));
+    expect(layer.style.transform).toContain('scale(1)');
+    await waitFor(async () => {
+      expect((await getSettings()).readerPreferences.zoomScale).toBe(1);
+    });
+
+    second.unmount();
   });
 });

@@ -213,89 +213,153 @@ function installScrollMetrics(
   container: HTMLElement,
   direction: 'vertical' | 'horizontal',
 ): { getScrollTop: () => number; getScrollLeft: () => number; maxScroll: number } {
-  const frames = getPageFrames(container);
-  const frameSizes = frames.map((f) => ({
-    w: parseFloat(f.style.width || '') || 595,
-    h: parseFloat(f.style.height || '') || 842,
-  }));
-  const totalW = frameSizes.reduce((sum, s) => sum + s.w, 0) + Math.max(0, frames.length - 1) * PAGE_GAP_PX;
-  const totalH = frameSizes.reduce((sum, s) => sum + s.h, 0) + Math.max(0, frames.length - 1) * PAGE_GAP_PX;
-
+  const clientWidth = STAGE_WIDTH;
+  const clientHeight = STAGE_HEIGHT;
   let currentScrollTop = 0;
   let currentScrollLeft = 0;
 
-  const clientWidth = STAGE_WIDTH;
-  const clientHeight = STAGE_HEIGHT;
-  const scrollWidth = direction === 'horizontal' ? Math.max(clientWidth, totalW) : clientWidth;
-  const scrollHeight = direction === 'vertical' ? Math.max(clientHeight, totalH) : clientHeight;
+  const getTotals = () => {
+    const frames = getPageFrames(container);
+    const frameSizes = frames.map((f) => ({
+      w: parseFloat(f.style.width || '') || 595,
+      h: parseFloat(f.style.height || '') || 842,
+    }));
+    const gap = Math.max(0, frames.length - 1) * PAGE_GAP_PX;
+    const totalW =
+      direction === 'horizontal'
+        ? Math.max(clientWidth, frameSizes.reduce((sum, s) => sum + s.w, 0) + gap)
+        : Math.max(clientWidth, frameSizes.reduce((max, s) => Math.max(max, s.w), 0));
+    const totalH =
+      direction === 'vertical'
+        ? Math.max(clientHeight, frameSizes.reduce((sum, s) => sum + s.h, 0) + gap)
+        : Math.max(clientHeight, frameSizes.reduce((max, s) => Math.max(max, s.h), 0));
+    return { frames, frameSizes, totalW, totalH };
+  };
 
-  const updateFrameRects = () => {
+  const getLiveFrameRect = (targetFrame: HTMLElement) => {
+    const { frames, frameSizes, totalW, totalH } = getTotals();
     let offsetX = 0;
     let offsetY = 0;
-    frames.forEach((frame, idx) => {
+    for (let idx = 0; idx < frames.length; idx += 1) {
       const { w, h } = frameSizes[idx];
       const left =
         direction === 'horizontal'
           ? offsetX - currentScrollLeft
-          : Math.max(0, (STAGE_WIDTH - w) / 2);
+          : Math.max(0, (totalW - w) / 2) - currentScrollLeft;
       const top =
         direction === 'vertical'
           ? offsetY - currentScrollTop
-          : Math.max(0, (STAGE_HEIGHT - h) / 2);
-      mockElementRect(frame, { left, top, width: w, height: h });
-      const surface = frame.querySelector('.reader-page-surface');
-      if (surface) mockElementRect(surface, { left, top, width: w, height: h });
-      const annRoot = frame.querySelector('.notl-sare-annotation-root');
-      if (annRoot) mockElementRect(annRoot, { left, top, width: w, height: h });
+          : Math.max(0, (totalH - h) / 2) - currentScrollTop;
+      if (frames[idx] === targetFrame) {
+        return {
+          left,
+          top,
+          width: w,
+          height: h,
+          right: left + w,
+          bottom: top + h,
+          x: left,
+          y: top,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
       offsetX += w + PAGE_GAP_PX;
       offsetY += h + PAGE_GAP_PX;
+    }
+    return {
+      left: 0,
+      top: 0,
+      width: 0,
+      height: 0,
+      right: 0,
+      bottom: 0,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect;
+  };
+
+  const updateFrameRects = () => {
+    const { frames } = getTotals();
+    frames.forEach((frame) => {
+      Object.defineProperty(frame, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => getLiveFrameRect(frame),
+      });
+      const surface = frame.querySelector('.reader-page-surface');
+      if (surface) {
+        Object.defineProperty(surface, 'getBoundingClientRect', {
+          configurable: true,
+          value: () => getLiveFrameRect(frame),
+        });
+      }
+      const annRoot = frame.querySelector('.notl-sare-annotation-root');
+      if (annRoot) {
+        Object.defineProperty(annRoot, 'getBoundingClientRect', {
+          configurable: true,
+          value: () => getLiveFrameRect(frame),
+        });
+      }
     });
   };
 
   Object.defineProperty(scrollEl, 'clientWidth', { configurable: true, get: () => clientWidth });
   Object.defineProperty(scrollEl, 'clientHeight', { configurable: true, get: () => clientHeight });
-  Object.defineProperty(scrollEl, 'scrollWidth', { configurable: true, get: () => scrollWidth });
-  Object.defineProperty(scrollEl, 'scrollHeight', { configurable: true, get: () => scrollHeight });
+  Object.defineProperty(scrollEl, 'scrollWidth', {
+    configurable: true,
+    get: () => getTotals().totalW,
+  });
+  Object.defineProperty(scrollEl, 'scrollHeight', {
+    configurable: true,
+    get: () => getTotals().totalH,
+  });
   Object.defineProperty(scrollEl, 'scrollTop', {
     configurable: true,
     get: () => currentScrollTop,
     set: (val: number) => {
-      currentScrollTop = Math.max(0, Math.min(Math.max(0, scrollHeight - clientHeight), Number(val) || 0));
-      updateFrameRects();
+      const maxTop = Math.max(0, getTotals().totalH - clientHeight);
+      currentScrollTop = Math.max(0, Math.min(maxTop, Number(val) || 0));
     },
   });
   Object.defineProperty(scrollEl, 'scrollLeft', {
     configurable: true,
     get: () => currentScrollLeft,
     set: (val: number) => {
-      currentScrollLeft = Math.max(0, Math.min(Math.max(0, scrollWidth - clientWidth), Number(val) || 0));
-      updateFrameRects();
+      const maxLeft = Math.max(0, getTotals().totalW - clientWidth);
+      currentScrollLeft = Math.max(0, Math.min(maxLeft, Number(val) || 0));
     },
   });
   Object.defineProperty(scrollEl, 'scrollTo', {
     configurable: true,
     value: (arg1: ScrollToOptions | number, arg2?: number) => {
+      const { totalW, totalH } = getTotals();
       if (typeof arg1 === 'number') {
-        currentScrollLeft = Math.max(0, arg1);
-        currentScrollTop = Math.max(0, arg2 ?? currentScrollTop);
+        currentScrollLeft = Math.max(0, Math.min(Math.max(0, totalW - clientWidth), arg1));
+        currentScrollTop = Math.max(
+          0,
+          Math.min(Math.max(0, totalH - clientHeight), arg2 ?? currentScrollTop),
+        );
       } else if (arg1 && typeof arg1 === 'object') {
         if (typeof arg1.left === 'number') {
-          currentScrollLeft = Math.max(0, Math.min(Math.max(0, scrollWidth - clientWidth), arg1.left));
+          currentScrollLeft = Math.max(0, Math.min(Math.max(0, totalW - clientWidth), arg1.left));
         }
         if (typeof arg1.top === 'number') {
-          currentScrollTop = Math.max(0, Math.min(Math.max(0, scrollHeight - clientHeight), arg1.top));
+          currentScrollTop = Math.max(0, Math.min(Math.max(0, totalH - clientHeight), arg1.top));
         }
       }
-      updateFrameRects();
     },
   });
   mockElementRect(scrollEl, { left: 0, top: 0, width: clientWidth, height: clientHeight });
   updateFrameRects();
 
+  const initialTotals = getTotals();
   return {
     getScrollTop: () => currentScrollTop,
     getScrollLeft: () => currentScrollLeft,
-    maxScroll: direction === 'vertical' ? Math.max(0, scrollHeight - clientHeight) : Math.max(0, scrollWidth - clientWidth),
+    maxScroll:
+      direction === 'vertical'
+        ? Math.max(0, initialTotals.totalH - clientHeight)
+        : Math.max(0, initialTotals.totalW - clientWidth),
   };
 }
 
@@ -1104,7 +1168,7 @@ describe('Tier 1 — F7: Continuous Vertical & Horizontal Scroll Modes', () => {
     const hudButtons = Array.from(hudLayer!.querySelectorAll('button'));
     const scrollButtons = hudButtons.filter((btn) =>
       /skroll|scroll|vertikal|vertical|horisontell|horizontal|läsläge|reading mode/i.test(
-        `${btn.textContent || ''} ${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''}`,
+        `${btn.textContent || ''} ${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('data-tooltip') || btn.closest('[data-tooltip]')?.getAttribute('data-tooltip') || btn.getAttribute('title') || ''}`,
       ),
     );
     expect(scrollButtons.length).toBe(0);
@@ -1379,5 +1443,269 @@ describe('Tier 2 — F7: Continuous Scroll Boundary & Corner Cases', () => {
     fireEvent.scroll(scrollContainer);
     await flushAsync();
     expect(screen.getByText('Sida 4 av 4')).toBeTruthy();
+  });
+
+  it('7. 2-finger double-tap in vertical scroll mode opens Penna even when contextmenu & synthetic button=2 fire after first tap, and contextmenu on non-editable stage is prevented', async () => {
+    const { app, stage } = await openScoreInApp({
+      title: 'Vertikal Gestik & ContextMenu',
+      pageCount: 3,
+      settingsPatch: {
+        readingMode: 'vertical',
+        twoFingerGesturesEnabled: true,
+      },
+    });
+
+    // Global & stage contextmenu on non-editable stage is prevented
+    const stageCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    stage.dispatchEvent(stageCtx);
+    expect(stageCtx.defaultPrevented).toBe(true);
+
+    // Editable input (bookmark name input) still allows contextmenu
+    openHudByTap(stage);
+    fireEvent.click(screen.getByLabelText('Bokmärken'));
+    const bookmarkInput = await waitFor(
+      () => app.container.querySelector('.bookmarks-drawer input') as HTMLInputElement,
+    );
+    expect(bookmarkInput).not.toBeNull();
+    const inputCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    bookmarkInput.dispatchEvent(inputCtx);
+    expect(inputCtx.defaultPrevented).toBe(false);
+    // Close bookmarks drawer and dismiss HUD
+    fireEvent.click(screen.getByLabelText('Stäng'));
+    openHudByTap(stage);
+    await waitFor(() => expect(app.container.querySelector('.reader-hud-layer')).toBeNull());
+
+    vi.useFakeTimers();
+
+    // First 2-finger tap
+    twoFingerTap(stage, {
+      pointerIds: [11, 12],
+      staggerMs: 12,
+      holdMs: 30,
+      settleMs: 0,
+    });
+
+    // Simulate Windows touch hold firing synthetic button=2 touch events + contextmenu between taps
+    dispatchPointer(stage, 'pointerdown', {
+      pointerId: 99,
+      pointerType: 'touch',
+      isPrimary: false,
+      button: 2,
+      buttons: 2,
+      clientX: 210,
+      clientY: 260,
+    });
+    dispatchPointer(stage, 'pointerup', {
+      pointerId: 99,
+      pointerType: 'touch',
+      isPrimary: false,
+      button: 2,
+      buttons: 0,
+      clientX: 210,
+      clientY: 260,
+    });
+    const midCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    stage.dispatchEvent(midCtx);
+    expect(midCtx.defaultPrevented).toBe(true);
+
+    advanceGestureTime(80);
+
+    // Second 2-finger tap completes the double-tap gesture
+    twoFingerTap(stage, {
+      pointerIds: [13, 14],
+      staggerMs: 12,
+      holdMs: 30,
+      settleMs: 400,
+    });
+    await flushAsync();
+
+    vi.useRealTimers();
+
+    const toolbar = screen.queryByRole('toolbar');
+    expect(toolbar).not.toBeNull();
+    expect(within(toolbar!).getByLabelText('Penna').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('8. R2 regression: clamped pinch-in at scale=1 near top followed by scroll to page 5 and pinch-out does not jump to top, two-finger pan works, and reset zoom stays centered', async () => {
+    const { app, stage } = await openScoreInApp({
+      title: 'R2 Pinch Ingen Hopp',
+      pageCount: 8,
+      settingsPatch: { readingMode: 'vertical' },
+    });
+
+    const scrollContainer = findScrollContainer(app.container, 'vertical');
+    const metrics = installScrollMetrics(scrollContainer, app.container, 'vertical');
+    const frames = getPageFrames(app.container);
+
+    // Clamped pinch-in at top (scale=1)
+    pinchZoom(stage, { center: { x: 390, y: 300 }, startDistance: 220, endDistance: 100, steps: 4 });
+    await flushAsync();
+    expect(getZoomScaleFromDom(app.container)).toBe(1);
+
+    // Scroll down to page 5
+    const page5Top = frames[4].getBoundingClientRect().top + metrics.getScrollTop();
+    scrollContainer.scrollTop = page5Top + 120;
+    fireEvent.scroll(scrollContainer);
+    await flushAsync();
+
+    const focalY = 500;
+    const beforeRect = frames[4].getBoundingClientRect();
+    const expectedRelY = (focalY - beforeRect.top) / beforeRect.height;
+
+    // Pinch-out at page 5 -> must remain anchored at page 5 (never jump to 0)
+    pinchZoom(stage, { center: { x: 390, y: focalY }, startDistance: 100, endDistance: 200, steps: 4 });
+    await flushAsync();
+    expect(getZoomScaleFromDom(app.container)).toBeCloseTo(2, 2);
+    expect(metrics.getScrollTop()).toBeGreaterThan(2000);
+
+    const afterRect = frames[4].getBoundingClientRect();
+    const actualRelY = (focalY - afterRect.top) / afterRect.height;
+    expect(Math.abs(actualRelY - expectedRelY)).toBeLessThan(0.02);
+
+    // Two-finger pan while zoomed in
+    const scrollBeforePan = metrics.getScrollTop();
+    dispatchPointer(stage, 'pointerdown', { pointerId: 11, clientX: 300, clientY: 500 });
+    dispatchPointer(stage, 'pointerdown', { pointerId: 12, isPrimary: false, clientX: 480, clientY: 500 });
+    dispatchPointer(stage, 'pointermove', { pointerId: 11, clientX: 300, clientY: 420 });
+    dispatchPointer(stage, 'pointermove', { pointerId: 12, isPrimary: false, clientX: 480, clientY: 420 });
+    dispatchPointer(stage, 'pointerup', { pointerId: 11, clientX: 300, clientY: 420 });
+    dispatchPointer(stage, 'pointerup', { pointerId: 12, isPrimary: false, clientX: 480, clientY: 420 });
+    await flushAsync();
+    expect(metrics.getScrollTop()).toBeCloseTo(scrollBeforePan + 80, 0);
+
+    // Reset zoom keeps page 5 centered
+    openHudByTap(stage);
+    fireEvent.click(screen.getByText(/Återställ zoom/i));
+    await flushAsync();
+    expect(getZoomScaleFromDom(app.container)).toBe(1);
+    expect(metrics.getScrollTop()).toBeGreaterThan(2000);
+  });
+
+  it('9. R2 trackpad Ctrl+wheel focal anchoring works at deep pages in vertical & horizontal scroll modes and around cursor in single-page mode', async () => {
+    // Vertical scroll mode: page 5 focal point preserved
+    const vert = await openScoreInApp({
+      title: 'R2 Hjul Vertikal',
+      filename: 'r2-wheel-v.pdf',
+      pageCount: 7,
+      settingsPatch: { readingMode: 'vertical' },
+    });
+    const vScroll = findScrollContainer(vert.app.container, 'vertical');
+    const vMetrics = installScrollMetrics(vScroll, vert.app.container, 'vertical');
+    const vFrames = getPageFrames(vert.app.container);
+    const vPage5Top = vFrames[4].getBoundingClientRect().top + vMetrics.getScrollTop();
+    vScroll.scrollTop = vPage5Top + 150;
+    fireEvent.scroll(vScroll);
+    await flushAsync();
+
+    const vFocalY = 460;
+    const vBefore = vFrames[4].getBoundingClientRect();
+    const vExpectedRelY = (vFocalY - vBefore.top) / vBefore.height;
+
+    // Clamped Ctrl+wheel down at scale=1 is ignored cleanly
+    dispatchWheel(vert.stage, { deltaY: 120, ctrlKey: true, clientX: 390, clientY: 200 });
+    await flushAsync();
+    expect(getZoomScaleFromDom(vert.app.container)).toBe(1);
+
+    // Zoom in 3 ticks
+    for (let i = 0; i < 3; i += 1) {
+      dispatchWheel(vert.stage, { deltaY: -120, ctrlKey: true, clientX: 390, clientY: vFocalY });
+    }
+    await flushAsync();
+    const vAfter = vFrames[4].getBoundingClientRect();
+    const vActualRelY = (vFocalY - vAfter.top) / vAfter.height;
+    expect(Math.abs(vActualRelY - vExpectedRelY)).toBeLessThan(0.02);
+    vert.app.unmount();
+
+    // Horizontal scroll mode: page 3 focal point preserved
+    const horiz = await openScoreInApp({
+      title: 'R2 Hjul Horisontell',
+      filename: 'r2-wheel-h.pdf',
+      pageCount: 5,
+      settingsPatch: {
+        readingMode: 'horizontal',
+        readerPreferences: { zoomScale: 1, halfPageMode: null },
+      },
+    });
+    const hScroll = findScrollContainer(horiz.app.container, 'horizontal');
+    const hMetrics = installScrollMetrics(hScroll, horiz.app.container, 'horizontal');
+    const hFrames = getPageFrames(horiz.app.container);
+    const hPage3Left = hFrames[2].getBoundingClientRect().left + hMetrics.getScrollLeft();
+    hScroll.scrollLeft = hPage3Left + 100;
+    fireEvent.scroll(hScroll);
+    await flushAsync();
+
+    const hFocalX = 360;
+    const hBefore = hFrames[2].getBoundingClientRect();
+    const hExpectedRelX = (hFocalX - hBefore.left) / hBefore.width;
+
+    for (let i = 0; i < 3; i += 1) {
+      dispatchWheel(horiz.stage, { deltaY: -120, ctrlKey: true, clientX: hFocalX, clientY: 500 });
+    }
+    await flushAsync();
+    const hAfter = hFrames[2].getBoundingClientRect();
+    const hActualRelX = (hFocalX - hAfter.left) / hAfter.width;
+    expect(Math.abs(hActualRelX - hExpectedRelX)).toBeLessThan(0.02);
+    horiz.app.unmount();
+
+    // Single-page mode: Ctrl+wheel zooms around cursor (clientX, clientY)
+    const single = await openScoreInApp({
+      title: 'R2 Hjul Enkelsida',
+      filename: 'r2-wheel-p.pdf',
+      pageCount: 2,
+      settingsPatch: {
+        readingMode: 'page',
+        readerPreferences: { zoomScale: 1, halfPageMode: null },
+      },
+    });
+    dispatchWheel(single.stage, { deltaY: -120, ctrlKey: true, clientX: 600, clientY: 220 });
+    await flushAsync();
+    const layer = single.app.container.querySelector('.reader-transform-layer') as HTMLElement;
+    const match = /translate3d\(([^,]+)px,\s*([^,]+)px,\s*0(?:px)?\)\s*scale\(([^)]+)\)/.exec(
+      layer.style.transform,
+    );
+    expect(match).not.toBeNull();
+    expect(Number(match![3])).toBeCloseTo(1.12, 3);
+    expect(Number(match![1])).toBeLessThan(-10);
+    expect(Number(match![2])).toBeGreaterThan(10);
+    single.app.unmount();
+  });
+
+  it('10. R2 cross-page two-finger pinch while annotating in vertical scroll mode zooms cleanly without stray annotations', async () => {
+    const { app, score, stage } = await openScoreInApp({
+      title: 'R2 Tvärsida Anteckning Pinch',
+      pageCount: 4,
+      settingsPatch: { readingMode: 'vertical', twoFingerGesturesEnabled: true },
+    });
+
+    const scrollContainer = findScrollContainer(app.container, 'vertical');
+    installScrollMetrics(scrollContainer, app.container, 'vertical');
+
+    // Open annotation mode
+    openHudByTap(stage);
+    fireEvent.click(screen.getByText('Anteckna'));
+    await waitFor(() => expect(screen.queryByRole('toolbar')).not.toBeNull());
+    fireEvent.click(screen.getByLabelText('Penna'));
+
+    const frames = getPageFrames(app.container);
+    const p1Root = frames[0].querySelector('.notl-sare-annotation-root') as HTMLElement;
+    const p2Root = frames[1].querySelector('.notl-sare-annotation-root') as HTMLElement;
+    expect(p1Root).not.toBeNull();
+    expect(p2Root).not.toBeNull();
+
+    const r1 = p1Root.getBoundingClientRect();
+    const r2 = p2Root.getBoundingClientRect();
+
+    // Finger 1 on Page 1, Finger 2 on Page 2 -> spread apart
+    dispatchPointer(p1Root, 'pointerdown', { pointerId: 1, clientX: 390, clientY: r1.bottom - 40 });
+    dispatchPointer(p2Root, 'pointerdown', { pointerId: 2, isPrimary: false, clientX: 390, clientY: r2.top + 40 });
+    dispatchPointer(p1Root, 'pointermove', { pointerId: 1, clientX: 390, clientY: r1.bottom - 120 });
+    dispatchPointer(p2Root, 'pointermove', { pointerId: 2, isPrimary: false, clientX: 390, clientY: r2.top + 120 });
+    dispatchPointer(p1Root, 'pointerup', { pointerId: 1, clientX: 390, clientY: r1.bottom - 120 });
+    dispatchPointer(p2Root, 'pointerup', { pointerId: 2, isPrimary: false, clientX: 390, clientY: r2.top + 120 });
+    await flushAsync();
+
+    expect(getZoomScaleFromDom(app.container)).toBeGreaterThan(1.5);
+    const saved = await tauriApi.getScoreAnnotations(score.id);
+    expect(saved.flatMap((p) => p.items)).toHaveLength(0);
   });
 });

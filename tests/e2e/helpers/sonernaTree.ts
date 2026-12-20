@@ -112,6 +112,59 @@ const DEFAULT_TOOL_STATE = {
   textOpacity: 1,
 };
 
+const DEFAULT_LIBRARY_NAVIGATION = {
+  activeTab: 'scores',
+  selectedSetlistId: null,
+  searchQuery: '',
+  librarySort: { field: 'title', dir: 'asc' },
+  libraryFilters: {
+    favorites: false,
+    recent: false,
+    hasPitch: false,
+    hasBpm: false,
+    tags: [],
+    folders: [],
+  },
+  setlistSort: { field: 'name', dir: 'asc' },
+  setlistFilters: {
+    source: 'all',
+    emptiness: 'all',
+  },
+  setlistItemSort: { field: 'position', dir: 'asc' },
+  setlistItemFilters: {
+    favorites: false,
+    hasPitch: false,
+    hasBpm: false,
+    tags: [],
+  },
+};
+
+const DEFAULT_READER_PREFERENCES = {
+  zoomScale: 1,
+  halfPageMode: null,
+};
+
+const DEFAULT_ANNOTATION_PREFERENCES = {
+  showAllAnnotations: true,
+  activeLayerId: 'default',
+  toolbarCollapsed: false,
+};
+
+const DEFAULT_METRONOME_PREFERENCES = {
+  bpm: 100,
+  timeSignature: '4/4',
+  audible: false,
+  volume: 0.7,
+  collapsed: false,
+};
+
+const DEFAULT_PIANO_PREFERENCES = {
+  startMidi: 36,
+  volume: 0.75,
+  hold: false,
+  collapsed: false,
+};
+
 const BASE_DEFAULT_SETTINGS: Record<string, unknown> = {
   language: 'sv',
   noteNaming: 'auto',
@@ -128,7 +181,86 @@ const BASE_DEFAULT_SETTINGS: Record<string, unknown> = {
   twoFingerGesturesEnabled: true,
   annotationToolbarDock: 'top',
   annotationToolState: { ...DEFAULT_TOOL_STATE },
+  libraryNavigation: { ...DEFAULT_LIBRARY_NAVIGATION },
+  readerPreferences: { ...DEFAULT_READER_PREFERENCES },
+  annotationPreferences: { ...DEFAULT_ANNOTATION_PREFERENCES },
+  metronomePreferences: { ...DEFAULT_METRONOME_PREFERENCES },
+  pianoPreferences: { ...DEFAULT_PIANO_PREFERENCES },
 };
+
+function mergeMockSettings(
+  base: Record<string, unknown>,
+  patch?: Record<string, unknown>,
+): Record<string, unknown> {
+  const src = patch ?? {};
+  const baseLibNav = (base.libraryNavigation as Record<string, unknown> | undefined) ?? DEFAULT_LIBRARY_NAVIGATION;
+  const srcLibNav = (src.libraryNavigation as Record<string, unknown> | undefined) ?? {};
+  const mergedLibNav = {
+    ...DEFAULT_LIBRARY_NAVIGATION,
+    ...baseLibNav,
+    ...srcLibNav,
+    librarySort: {
+      ...DEFAULT_LIBRARY_NAVIGATION.librarySort,
+      ...((baseLibNav.librarySort as Record<string, unknown> | undefined) ?? {}),
+      ...((srcLibNav.librarySort as Record<string, unknown> | undefined) ?? {}),
+    },
+    libraryFilters: {
+      ...DEFAULT_LIBRARY_NAVIGATION.libraryFilters,
+      ...((baseLibNav.libraryFilters as Record<string, unknown> | undefined) ?? {}),
+      ...((srcLibNav.libraryFilters as Record<string, unknown> | undefined) ?? {}),
+    },
+    setlistSort: {
+      ...DEFAULT_LIBRARY_NAVIGATION.setlistSort,
+      ...((baseLibNav.setlistSort as Record<string, unknown> | undefined) ?? {}),
+      ...((srcLibNav.setlistSort as Record<string, unknown> | undefined) ?? {}),
+    },
+    setlistFilters: {
+      ...DEFAULT_LIBRARY_NAVIGATION.setlistFilters,
+      ...((baseLibNav.setlistFilters as Record<string, unknown> | undefined) ?? {}),
+      ...((srcLibNav.setlistFilters as Record<string, unknown> | undefined) ?? {}),
+    },
+    setlistItemSort: {
+      ...DEFAULT_LIBRARY_NAVIGATION.setlistItemSort,
+      ...((baseLibNav.setlistItemSort as Record<string, unknown> | undefined) ?? {}),
+      ...((srcLibNav.setlistItemSort as Record<string, unknown> | undefined) ?? {}),
+    },
+    setlistItemFilters: {
+      ...DEFAULT_LIBRARY_NAVIGATION.setlistItemFilters,
+      ...((baseLibNav.setlistItemFilters as Record<string, unknown> | undefined) ?? {}),
+      ...((srcLibNav.setlistItemFilters as Record<string, unknown> | undefined) ?? {}),
+    },
+  };
+  return {
+    ...base,
+    ...src,
+    annotationToolState: {
+      ...DEFAULT_TOOL_STATE,
+      ...((base.annotationToolState as Record<string, unknown> | undefined) ?? {}),
+      ...((src.annotationToolState as Record<string, unknown> | undefined) ?? {}),
+    },
+    libraryNavigation: mergedLibNav,
+    readerPreferences: {
+      ...DEFAULT_READER_PREFERENCES,
+      ...((base.readerPreferences as Record<string, unknown> | undefined) ?? {}),
+      ...((src.readerPreferences as Record<string, unknown> | undefined) ?? {}),
+    },
+    annotationPreferences: {
+      ...DEFAULT_ANNOTATION_PREFERENCES,
+      ...((base.annotationPreferences as Record<string, unknown> | undefined) ?? {}),
+      ...((src.annotationPreferences as Record<string, unknown> | undefined) ?? {}),
+    },
+    metronomePreferences: {
+      ...DEFAULT_METRONOME_PREFERENCES,
+      ...((base.metronomePreferences as Record<string, unknown> | undefined) ?? {}),
+      ...((src.metronomePreferences as Record<string, unknown> | undefined) ?? {}),
+    },
+    pianoPreferences: {
+      ...DEFAULT_PIANO_PREFERENCES,
+      ...((base.pianoPreferences as Record<string, unknown> | undefined) ?? {}),
+      ...((src.pianoPreferences as Record<string, unknown> | undefined) ?? {}),
+    },
+  };
+}
 
 const naturalCollator = new Intl.Collator('sv', {
   numeric: true,
@@ -361,14 +493,10 @@ export function installTauriIpcMock(
     }
   }
 
-  let settings: Record<string, unknown> = {
-    ...BASE_DEFAULT_SETTINGS,
-    ...options.initialSettings,
-    annotationToolState: {
-      ...DEFAULT_TOOL_STATE,
-      ...((options.initialSettings?.annotationToolState as Record<string, unknown> | undefined) ?? {}),
-    },
-  };
+  let settings: Record<string, unknown> = mergeMockSettings(
+    BASE_DEFAULT_SETTINGS,
+    options.initialSettings,
+  );
 
   const folders: LibraryFolder[] = [...(options.initialFolders ?? [])];
   const scores: ScoreRecord[] = [...(options.initialScores ?? [])];
@@ -532,23 +660,16 @@ export function installTauriIpcMock(
 
     switch (cmd) {
       case 'get_settings':
-        return {
-          ...settings,
-          annotationToolState: {
-            ...DEFAULT_TOOL_STATE,
-            ...((settings.annotationToolState as Record<string, unknown> | undefined) ?? {}),
-          },
-        } as unknown as AppSettings;
+        return mergeMockSettings(BASE_DEFAULT_SETTINGS, settings) as unknown as AppSettings;
 
       case 'save_settings': {
         const next = (payload.settings ?? {}) as Record<string, unknown>;
         const rawPitch =
           typeof next.referencePitchHz === 'number' ? next.referencePitchHz : 440;
-        settings = {
-          ...settings,
+        settings = mergeMockSettings(settings, {
           ...next,
           referencePitchHz: Math.min(444, Math.max(438, rawPitch)),
-        };
+        });
         return settings as unknown as AppSettings;
       }
 

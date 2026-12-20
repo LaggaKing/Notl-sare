@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import './annotations.css';
 import {
   ArrowDownToLine,
@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AnnotationLayer, AppLanguage, ShapeType } from '../../types';
+import { Tooltip, computeViewportPopoverPosition } from '../common';
 import {
   HIGHLIGHTER_COLOR_PRESETS,
   PEN_COLOR_PRESETS,
@@ -63,6 +64,8 @@ export interface AnnotationToolbarProps {
   onDone: () => void;
   dockPosition?: 'top' | 'bottom';
   onDockPositionChange?: (pos: 'top' | 'bottom') => void;
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
 }
 
 const SIZE_PRESETS: readonly StrokeSizePreset[] = ['s', 'm', 'l'] as const;
@@ -169,14 +172,33 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
   onDone,
   dockPosition: controlledDockPosition,
   onDockPositionChange,
+  collapsed: controlledCollapsed,
+  onCollapsedChange,
 }) => {
   const t = getAnnotationTranslations(language);
   const [internalDock, setInternalDock] = useState<'top' | 'bottom'>('top');
-  const [collapsed, setCollapsed] = useState(false);
+  const [internalCollapsed, setInternalCollapsed] = useState(false);
+  const collapsed = controlledCollapsed ?? internalCollapsed;
+  const setCollapsed = (next: boolean) => {
+    if (controlledCollapsed === undefined) {
+      setInternalCollapsed(next);
+    }
+    onCollapsedChange?.(next);
+  };
   const [layersOpen, setLayersOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [editingLayerId, setEditingLayerId] = useState<string | null>(null);
   const [editingLayerName, setEditingLayerName] = useState('');
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const layersButtonRef = useRef<HTMLButtonElement | null>(null);
+  const layersPopoverRef = useRef<HTMLDivElement | null>(null);
+  const [layersPos, setLayersPos] = useState<{
+    left: number;
+    top?: number;
+    bottom?: number;
+    maxWidth: number;
+    maxHeight: number;
+  } | null>(null);
 
   const dockPosition = controlledDockPosition ?? internalDock;
   const setDockPosition = (pos: 'top' | 'bottom') => {
@@ -189,6 +211,135 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
       setConfirmClear(false);
     }
   }, [toolState.tool]);
+
+  useLayoutEffect(() => {
+    if (!layersOpen) {
+      setLayersPos(null);
+      return;
+    }
+
+    const updatePosition = () => {
+      const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 768;
+      const margin = 12;
+
+      const toolbarRect = toolbarRef.current?.getBoundingClientRect();
+      const btnRect = layersButtonRef.current?.getBoundingClientRect();
+      const popRect = layersPopoverRef.current?.getBoundingClientRect();
+
+      const popW =
+        popRect && popRect.width > 0 ? popRect.width : Math.min(360, vw - margin * 2);
+      const popH = popRect && popRect.height > 0 ? popRect.height : 240;
+
+      const anchorRect =
+        btnRect && (btnRect.width > 0 || btnRect.height > 0)
+          ? btnRect
+          : {
+              top: 0,
+              left: vw / 2,
+              right: vw / 2,
+              bottom: 0,
+              width: 0,
+              height: 0,
+            };
+
+      const horizontal = computeViewportPopoverPosition(
+        anchorRect,
+        { width: popW, height: popH },
+        { width: vw, height: vh },
+        {
+          margin,
+          gap: 8,
+          preferredAlign: 'center',
+          preferredVertical: dockPosition === 'top' ? 'bottom' : 'top',
+          maxHeightCap: Math.max(140, vh - margin * 2),
+        },
+      );
+
+      if (dockPosition === 'top') {
+        const anchorBottom =
+          toolbarRect && toolbarRect.height > 0 ? toolbarRect.bottom : 140;
+        const viewportCap = Math.max(100, Math.round(vh - margin * 2));
+        let top = Math.max(margin, Math.round(anchorBottom + 8));
+        let maxHeight = Math.round(vh - top - margin);
+        if (maxHeight < 140) {
+          maxHeight = Math.min(viewportCap, 140);
+          top = Math.max(margin, Math.round(vh - maxHeight - margin));
+        }
+        setLayersPos({
+          left: horizontal.left,
+          top,
+          maxWidth: horizontal.maxWidth,
+          maxHeight,
+        });
+      } else {
+        const anchorTop =
+          toolbarRect && toolbarRect.height > 0 ? toolbarRect.top : vh - 140;
+        const maxAllowedBottom = Math.max(margin, Math.round(vh - 120 - margin));
+        const bottom = Math.min(
+          maxAllowedBottom,
+          Math.max(margin, Math.round(vh - anchorTop + 8)),
+        );
+        const maxHeight = Math.max(
+          120,
+          Math.min(
+            Math.max(140, Math.round(anchorTop - 20)),
+            Math.round(vh - bottom - margin),
+          ),
+        );
+        setLayersPos({
+          left: horizontal.left,
+          bottom,
+          maxWidth: horizontal.maxWidth,
+          maxHeight,
+        });
+      }
+    };
+
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && toolbarRef.current) {
+      observer = new ResizeObserver(updatePosition);
+      observer.observe(toolbarRef.current);
+    }
+
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      observer?.disconnect();
+    };
+  }, [layersOpen, dockPosition, toolState.tool]);
+
+  useEffect(() => {
+    if (!layersOpen) return;
+
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !layersPopoverRef.current?.contains(target) &&
+        !layersButtonRef.current?.contains(target)
+      ) {
+        setLayersOpen(false);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (editingLayerId !== null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setLayersOpen(false);
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [layersOpen, editingLayerId]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -261,20 +412,20 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
         const isActive = activeColor.toLowerCase() === preset.color.toLowerCase();
         const label = labels[preset.id] ?? preset.color;
         return (
-          <button
-            key={preset.id}
-            type="button"
-            className={`notl-sare-swatch-btn ${isActive ? 'notl-sare-swatch-btn--active' : ''}`}
-            onClick={() => onSelect(preset.color)}
-            aria-pressed={isActive}
-            aria-label={label}
-            title={label}
-          >
-            <span
-              className="notl-sare-swatch-dot"
-              style={{ backgroundColor: preset.color }}
-            />
-          </button>
+          <Tooltip key={preset.id} content={label}>
+            <button
+              type="button"
+              className={`notl-sare-swatch-btn ${isActive ? 'notl-sare-swatch-btn--active' : ''}`}
+              onClick={() => onSelect(preset.color)}
+              aria-pressed={isActive}
+              aria-label={label}
+            >
+              <span
+                className="notl-sare-swatch-dot"
+                style={{ backgroundColor: preset.color }}
+              />
+            </button>
+          </Tooltip>
         );
       })}
     </div>
@@ -369,20 +520,20 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
               {SHAPE_TYPES.map((st) => {
                 const isActive = toolState.shapeType === st;
                 return (
-                  <button
-                    key={st}
-                    type="button"
-                    className={`notl-sare-tool-btn ${isActive ? 'notl-sare-tool-btn--active' : ''}`}
-                    onClick={() =>
-                      onToolStateChange({ ...toolState, shapeType: st })
-                    }
-                    aria-pressed={isActive}
-                    aria-label={t.shapes[st]}
-                    title={t.shapes[st]}
-                  >
-                    <ShapePreviewIcon shapeType={st} />
-                    <span className="notl-sare-tool-label">{t.shapes[st]}</span>
-                  </button>
+                  <Tooltip key={st} content={t.shapes[st]}>
+                    <button
+                      type="button"
+                      className={`notl-sare-tool-btn ${isActive ? 'notl-sare-tool-btn--active' : ''}`}
+                      onClick={() =>
+                        onToolStateChange({ ...toolState, shapeType: st })
+                      }
+                      aria-pressed={isActive}
+                      aria-label={t.shapes[st]}
+                    >
+                      <ShapePreviewIcon shapeType={st} />
+                      <span className="notl-sare-tool-label">{t.shapes[st]}</span>
+                    </button>
+                  </Tooltip>
                 );
               })}
             </div>
@@ -487,14 +638,16 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
                       <Check size={18} />
                       <span>{t.actions.confirmClearPage}</span>
                     </button>
-                    <button
-                      type="button"
-                      className="notl-sare-btn-secondary"
-                      onClick={() => setConfirmClear(false)}
-                      aria-label={t.actions.cancel}
-                    >
-                      <X size={18} />
-                    </button>
+                    <Tooltip content={t.actions.cancel}>
+                      <button
+                        type="button"
+                        className="notl-sare-btn-secondary"
+                        onClick={() => setConfirmClear(false)}
+                        aria-label={t.actions.cancel}
+                      >
+                        <X size={18} />
+                      </button>
+                    </Tooltip>
                   </>
                 )}
               </div>
@@ -519,30 +672,32 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
         aria-label={t.tools[toolState.tool]}
       >
         <div className="notl-sare-ann-row">
-          <button
-            type="button"
-            className="notl-sare-tool-btn notl-sare-tool-btn--active"
-            onClick={() => setCollapsed(false)}
-            aria-label={t.actions.expandToolbar}
-            title={t.actions.expandToolbar}
-          >
-            {dockPosition === 'top' ? (
-              <ChevronDown size={20} />
-            ) : (
-              <ChevronUp size={20} />
-            )}
-            <span>{t.tools[toolState.tool]}</span>
-          </button>
-          <button
-            type="button"
-            className="notl-sare-tool-btn"
-            disabled={!canUndo}
-            onClick={onUndo}
-            aria-label={t.actions.undo}
-            title={t.actions.undo}
-          >
-            <Undo2 size={20} />
-          </button>
+          <Tooltip content={t.actions.expandToolbar}>
+            <button
+              type="button"
+              className="notl-sare-tool-btn notl-sare-tool-btn--active"
+              onClick={() => setCollapsed(false)}
+              aria-label={t.actions.expandToolbar}
+            >
+              {dockPosition === 'top' ? (
+                <ChevronDown size={20} />
+              ) : (
+                <ChevronUp size={20} />
+              )}
+              <span>{t.tools[toolState.tool]}</span>
+            </button>
+          </Tooltip>
+          <Tooltip content={t.actions.undo}>
+            <button
+              type="button"
+              className="notl-sare-tool-btn"
+              disabled={!canUndo}
+              onClick={onUndo}
+              aria-label={t.actions.undo}
+            >
+              <Undo2 size={20} />
+            </button>
+          </Tooltip>
           <button
             type="button"
             className="notl-sare-tool-btn notl-sare-tool-btn--accent"
@@ -559,187 +714,199 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
   return (
     <>
       <div
+        ref={toolbarRef}
         className={`notl-sare-ann-toolbar notl-sare-ann-toolbar--${dockPosition}`}
         role="toolbar"
         aria-label={t.layers.defaultName}
       >
         <div className="notl-sare-ann-row">
           <div className="notl-sare-ann-group">
-            <button
-              type="button"
-              className={`notl-sare-tool-btn ${toolState.tool === 'select' ? 'notl-sare-tool-btn--active' : ''}`}
-              onClick={() => selectTool('select')}
-              aria-pressed={toolState.tool === 'select'}
-              aria-label={t.tools.select}
-              title={t.tools.select}
-            >
-              <MousePointer2 size={20} />
-            </button>
-            <button
-              type="button"
-              className={`notl-sare-tool-btn ${toolState.tool === 'highlighter' ? 'notl-sare-tool-btn--active' : ''}`}
-              onClick={() => selectTool('highlighter')}
-              aria-pressed={toolState.tool === 'highlighter'}
-              aria-label={t.tools.highlighter}
-              title={t.tools.highlighter}
-            >
-              <Highlighter size={20} />
-            </button>
-            <button
-              type="button"
-              className={`notl-sare-tool-btn ${toolState.tool === 'pen' ? 'notl-sare-tool-btn--active' : ''}`}
-              onClick={() => selectTool('pen')}
-              aria-pressed={toolState.tool === 'pen'}
-              aria-label={t.tools.pen}
-              title={t.tools.pen}
-            >
-              <Pen size={20} />
-            </button>
-            <button
-              type="button"
-              className={`notl-sare-tool-btn ${toolState.tool === 'eraser' ? 'notl-sare-tool-btn--active' : ''}`}
-              onClick={() => selectTool('eraser')}
-              aria-pressed={toolState.tool === 'eraser'}
-              aria-label={t.tools.eraser}
-              title={t.tools.eraser}
-            >
-              <Eraser size={20} />
-            </button>
-            <button
-              type="button"
-              className={`notl-sare-tool-btn ${toolState.tool === 'shape' ? 'notl-sare-tool-btn--active' : ''}`}
-              onClick={() => selectTool('shape')}
-              aria-pressed={toolState.tool === 'shape'}
-              aria-label={t.tools.shape}
-              title={t.tools.shape}
-            >
-              <Shapes size={20} />
-            </button>
-            <button
-              type="button"
-              className={`notl-sare-tool-btn ${toolState.tool === 'stamp' ? 'notl-sare-tool-btn--active' : ''}`}
-              onClick={() => {
-                if (toolState.tool === 'stamp') {
-                  onOpenStampPalette();
-                } else {
-                  selectTool('stamp');
-                  onOpenStampPalette();
-                }
-              }}
-              aria-pressed={toolState.tool === 'stamp'}
-              aria-label={t.tools.stamp}
-              title={t.tools.stamp}
-            >
-              <Stamp size={20} />
-            </button>
-            <button
-              type="button"
-              className={`notl-sare-tool-btn ${toolState.tool === 'text' ? 'notl-sare-tool-btn--active' : ''}`}
-              onClick={() => selectTool('text')}
-              aria-pressed={toolState.tool === 'text'}
-              aria-label={t.tools.text}
-              title={t.tools.text}
-            >
-              <Type size={20} />
-            </button>
+            <Tooltip content={t.tools.select}>
+              <button
+                type="button"
+                className={`notl-sare-tool-btn ${toolState.tool === 'select' ? 'notl-sare-tool-btn--active' : ''}`}
+                onClick={() => selectTool('select')}
+                aria-pressed={toolState.tool === 'select'}
+                aria-label={t.tools.select}
+              >
+                <MousePointer2 size={20} />
+              </button>
+            </Tooltip>
+            <Tooltip content={t.tools.highlighter}>
+              <button
+                type="button"
+                className={`notl-sare-tool-btn ${toolState.tool === 'highlighter' ? 'notl-sare-tool-btn--active' : ''}`}
+                onClick={() => selectTool('highlighter')}
+                aria-pressed={toolState.tool === 'highlighter'}
+                aria-label={t.tools.highlighter}
+              >
+                <Highlighter size={20} />
+              </button>
+            </Tooltip>
+            <Tooltip content={t.tools.pen}>
+              <button
+                type="button"
+                className={`notl-sare-tool-btn ${toolState.tool === 'pen' ? 'notl-sare-tool-btn--active' : ''}`}
+                onClick={() => selectTool('pen')}
+                aria-pressed={toolState.tool === 'pen'}
+                aria-label={t.tools.pen}
+              >
+                <Pen size={20} />
+              </button>
+            </Tooltip>
+            <Tooltip content={t.tools.eraser}>
+              <button
+                type="button"
+                className={`notl-sare-tool-btn ${toolState.tool === 'eraser' ? 'notl-sare-tool-btn--active' : ''}`}
+                onClick={() => selectTool('eraser')}
+                aria-pressed={toolState.tool === 'eraser'}
+                aria-label={t.tools.eraser}
+              >
+                <Eraser size={20} />
+              </button>
+            </Tooltip>
+            <Tooltip content={t.tools.shape}>
+              <button
+                type="button"
+                className={`notl-sare-tool-btn ${toolState.tool === 'shape' ? 'notl-sare-tool-btn--active' : ''}`}
+                onClick={() => selectTool('shape')}
+                aria-pressed={toolState.tool === 'shape'}
+                aria-label={t.tools.shape}
+              >
+                <Shapes size={20} />
+              </button>
+            </Tooltip>
+            <Tooltip content={t.tools.stamp}>
+              <button
+                type="button"
+                className={`notl-sare-tool-btn ${toolState.tool === 'stamp' ? 'notl-sare-tool-btn--active' : ''}`}
+                onClick={() => {
+                  if (toolState.tool === 'stamp') {
+                    onOpenStampPalette();
+                  } else {
+                    selectTool('stamp');
+                    onOpenStampPalette();
+                  }
+                }}
+                aria-pressed={toolState.tool === 'stamp'}
+                aria-label={t.tools.stamp}
+              >
+                <Stamp size={20} />
+              </button>
+            </Tooltip>
+            <Tooltip content={t.tools.text}>
+              <button
+                type="button"
+                className={`notl-sare-tool-btn ${toolState.tool === 'text' ? 'notl-sare-tool-btn--active' : ''}`}
+                onClick={() => selectTool('text')}
+                aria-pressed={toolState.tool === 'text'}
+                aria-label={t.tools.text}
+              >
+                <Type size={20} />
+              </button>
+            </Tooltip>
           </div>
 
           <div className="notl-sare-ann-divider" />
 
           <div className="notl-sare-ann-group">
-            <button
-              type="button"
-              className="notl-sare-tool-btn"
-              disabled={!canUndo}
-              onClick={onUndo}
-              aria-label={t.actions.undo}
-              title={t.actions.undo}
-            >
-              <Undo2 size={20} />
-            </button>
-            <button
-              type="button"
-              className="notl-sare-tool-btn"
-              disabled={!canRedo}
-              onClick={onRedo}
-              aria-label={t.actions.redo}
-              title={t.actions.redo}
-            >
-              <Redo2 size={20} />
-            </button>
-            <button
-              type="button"
-              className={`notl-sare-tool-btn ${layersOpen ? 'notl-sare-tool-btn--active' : ''}`}
-              onClick={() => setLayersOpen((prev) => !prev)}
-              aria-expanded={layersOpen}
-              aria-label={t.actions.layers}
-              title={t.actions.layers}
-            >
-              <Layers size={20} />
-            </button>
-            <button
-              type="button"
-              className={`notl-sare-tool-btn ${!showAllAnnotations ? 'notl-sare-tool-btn--active' : ''}`}
-              onClick={onToggleShowAllAnnotations}
-              aria-pressed={showAllAnnotations}
-              aria-label={
-                showAllAnnotations ? t.actions.hideAll : t.actions.showAll
-              }
-              title={showAllAnnotations ? t.actions.hideAll : t.actions.showAll}
-            >
-              {showAllAnnotations ? <Eye size={20} /> : <EyeOff size={20} />}
-            </button>
-            {onExportPdf && (
+            <Tooltip content={t.actions.undo}>
               <button
                 type="button"
                 className="notl-sare-tool-btn"
-                disabled={isExportingPdf}
-                onClick={onExportPdf}
+                disabled={!canUndo}
+                onClick={onUndo}
+                aria-label={t.actions.undo}
+              >
+                <Undo2 size={20} />
+              </button>
+            </Tooltip>
+            <Tooltip content={t.actions.redo}>
+              <button
+                type="button"
+                className="notl-sare-tool-btn"
+                disabled={!canRedo}
+                onClick={onRedo}
+                aria-label={t.actions.redo}
+              >
+                <Redo2 size={20} />
+              </button>
+            </Tooltip>
+            <Tooltip content={t.actions.layers}>
+              <button
+                ref={layersButtonRef}
+                type="button"
+                className={`notl-sare-tool-btn ${layersOpen ? 'notl-sare-tool-btn--active' : ''}`}
+                onClick={() => setLayersOpen((prev) => !prev)}
+                aria-expanded={layersOpen}
+                aria-label={t.actions.layers}
+              >
+                <Layers size={20} />
+              </button>
+            </Tooltip>
+            <Tooltip content={showAllAnnotations ? t.actions.hideAll : t.actions.showAll}>
+              <button
+                type="button"
+                className={`notl-sare-tool-btn ${!showAllAnnotations ? 'notl-sare-tool-btn--active' : ''}`}
+                onClick={onToggleShowAllAnnotations}
+                aria-pressed={showAllAnnotations}
                 aria-label={
-                  isExportingPdf ? t.actions.exportingPdf : t.actions.exportPdf
-                }
-                title={
-                  isExportingPdf ? t.actions.exportingPdf : t.actions.exportPdf
+                  showAllAnnotations ? t.actions.hideAll : t.actions.showAll
                 }
               >
-                <Download size={20} />
+                {showAllAnnotations ? <Eye size={20} /> : <EyeOff size={20} />}
               </button>
+            </Tooltip>
+            {onExportPdf && (
+              <Tooltip content={isExportingPdf ? t.actions.exportingPdf : t.actions.exportPdf}>
+                <button
+                  type="button"
+                  className="notl-sare-tool-btn"
+                  disabled={isExportingPdf}
+                  onClick={onExportPdf}
+                  aria-label={
+                    isExportingPdf ? t.actions.exportingPdf : t.actions.exportPdf
+                  }
+                >
+                  <Download size={20} />
+                </button>
+              </Tooltip>
             )}
-            <button
-              type="button"
-              className="notl-sare-tool-btn"
-              onClick={() =>
-                setDockPosition(dockPosition === 'top' ? 'bottom' : 'top')
-              }
-              aria-label={
-                dockPosition === 'top' ? t.actions.dockBottom : t.actions.dockTop
-              }
-              title={
-                dockPosition === 'top' ? t.actions.dockBottom : t.actions.dockTop
-              }
-            >
-              {dockPosition === 'top' ? (
-                <ArrowDownToLine size={18} />
-              ) : (
-                <ArrowUpToLine size={18} />
-              )}
-            </button>
-            <button
-              type="button"
-              className="notl-sare-tool-btn"
-              onClick={() => {
-                setLayersOpen(false);
-                setCollapsed(true);
-              }}
-              aria-label={t.actions.collapseToolbar}
-              title={t.actions.collapseToolbar}
-            >
-              {dockPosition === 'top' ? (
-                <ChevronUp size={18} />
-              ) : (
-                <ChevronDown size={18} />
-              )}
-            </button>
+            <Tooltip content={dockPosition === 'top' ? t.actions.dockBottom : t.actions.dockTop}>
+              <button
+                type="button"
+                className="notl-sare-tool-btn"
+                onClick={() =>
+                  setDockPosition(dockPosition === 'top' ? 'bottom' : 'top')
+                }
+                aria-label={
+                  dockPosition === 'top' ? t.actions.dockBottom : t.actions.dockTop
+                }
+              >
+                {dockPosition === 'top' ? (
+                  <ArrowDownToLine size={18} />
+                ) : (
+                  <ArrowUpToLine size={18} />
+                )}
+              </button>
+            </Tooltip>
+            <Tooltip content={t.actions.collapseToolbar}>
+              <button
+                type="button"
+                className="notl-sare-tool-btn"
+                onClick={() => {
+                  setLayersOpen(false);
+                  setCollapsed(true);
+                }}
+                aria-label={t.actions.collapseToolbar}
+              >
+                {dockPosition === 'top' ? (
+                  <ChevronUp size={18} />
+                ) : (
+                  <ChevronDown size={18} />
+                )}
+              </button>
+            </Tooltip>
           </div>
 
           <button
@@ -760,20 +927,35 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
 
       {layersOpen && (
         <div
+          ref={layersPopoverRef}
           className={`notl-sare-layers-popover notl-sare-layers-popover--${dockPosition}`}
           role="dialog"
           aria-label={t.layers.title}
+          style={
+            layersPos
+              ? {
+                  left: `${layersPos.left}px`,
+                  top: layersPos.top !== undefined ? `${layersPos.top}px` : 'auto',
+                  bottom: layersPos.bottom !== undefined ? `${layersPos.bottom}px` : 'auto',
+                  transform: 'none',
+                  maxWidth: `${layersPos.maxWidth}px`,
+                  maxHeight: `${layersPos.maxHeight}px`,
+                }
+              : undefined
+          }
         >
           <div className="notl-sare-layers-header">
             <h3 className="notl-sare-layers-title">{t.layers.title}</h3>
-            <button
-              type="button"
-              className="notl-sare-tool-btn"
-              onClick={() => setLayersOpen(false)}
-              aria-label={t.actions.close}
-            >
-              <X size={18} />
-            </button>
+            <Tooltip content={t.actions.close}>
+              <button
+                type="button"
+                className="notl-sare-tool-btn"
+                onClick={() => setLayersOpen(false)}
+                aria-label={t.actions.close}
+              >
+                <X size={18} />
+              </button>
+            </Tooltip>
           </div>
 
           {layers.map((layer) => {
@@ -826,45 +1008,46 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  className="notl-sare-tool-btn"
-                  onClick={() => onToggleLayerVisibility(layer.id)}
-                  aria-label={
-                    layer.visible ? t.layers.hideLayer : t.layers.showLayer
-                  }
-                  title={
-                    layer.visible ? t.layers.hideLayer : t.layers.showLayer
-                  }
-                >
-                  {layer.visible ? <Eye size={18} /> : <EyeOff size={18} />}
-                </button>
-
-                {onRenameLayer && !isEditing && (
+                <Tooltip content={layer.visible ? t.layers.hideLayer : t.layers.showLayer}>
                   <button
                     type="button"
                     className="notl-sare-tool-btn"
-                    onClick={() => {
-                      setEditingLayerId(layer.id);
-                      setEditingLayerName(layer.name);
-                    }}
-                    aria-label={t.layers.renameLayer}
-                    title={t.layers.renameLayer}
+                    onClick={() => onToggleLayerVisibility(layer.id)}
+                    aria-label={
+                      layer.visible ? t.layers.hideLayer : t.layers.showLayer
+                    }
                   >
-                    <Pencil size={16} />
+                    {layer.visible ? <Eye size={18} /> : <EyeOff size={18} />}
                   </button>
+                </Tooltip>
+
+                {onRenameLayer && !isEditing && (
+                  <Tooltip content={t.layers.renameLayer}>
+                    <button
+                      type="button"
+                      className="notl-sare-tool-btn"
+                      onClick={() => {
+                        setEditingLayerId(layer.id);
+                        setEditingLayerName(layer.name);
+                      }}
+                      aria-label={t.layers.renameLayer}
+                    >
+                      <Pencil size={16} />
+                    </button>
+                  </Tooltip>
                 )}
 
                 {onDeleteLayer && layers.length > 1 && layer.id !== 'default' && (
-                  <button
-                    type="button"
-                    className="notl-sare-tool-btn"
-                    onClick={() => onDeleteLayer(layer.id)}
-                    aria-label={t.layers.deleteLayer}
-                    title={t.layers.deleteLayer}
-                  >
-                    <Trash2 size={16} />
-                  </button>
+                  <Tooltip content={t.layers.deleteLayer}>
+                    <button
+                      type="button"
+                      className="notl-sare-tool-btn"
+                      onClick={() => onDeleteLayer(layer.id)}
+                      aria-label={t.layers.deleteLayer}
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </Tooltip>
                 )}
               </div>
             );

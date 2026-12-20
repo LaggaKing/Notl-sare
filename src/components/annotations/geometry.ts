@@ -102,13 +102,34 @@ export function createAnnotationId(prefix = 'ann'): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
+const SHARP_CORNER_DEFLECTION_DEG = 35;
+
+function deflectionAngleDeg(
+  a: NormalizedPoint,
+  b: NormalizedPoint,
+  c: NormalizedPoint
+): number {
+  const ux = b.x - a.x;
+  const uy = b.y - a.y;
+  const vx = c.x - b.x;
+  const vy = c.y - b.y;
+  const lenU = Math.hypot(ux, uy);
+  const lenV = Math.hypot(vx, vy);
+  if (lenU <= 1e-6 || lenV <= 1e-6) {
+    return 180;
+  }
+  const cosTheta = Math.max(-1, Math.min(1, (ux * vx + uy * vy) / (lenU * lenV)));
+  return (Math.acos(cosTheta) * 180) / Math.PI;
+}
+
 /**
- * Decimates near-duplicate touch points and applies gentle 3-tap smoothing
- * to eliminate finger jitter while preserving exact start and end points.
+ * Decimates near-duplicate touch points while retaining sharp turning apexes
+ * above the micro-jitter floor, then applies light smoothing only on gentle
+ * low-curvature sweeps so handwritten corners stay crisp.
  */
 export function smoothStrokePoints(
   points: StrokePoint[],
-  minDistance = 0.0025
+  minDistance = 0.0012
 ): StrokePoint[] {
   if (points.length === 0) return [];
   if (points.length <= 2) return points.map((pt) => ({ ...pt }));
@@ -118,11 +139,30 @@ export function smoothStrokePoints(
 
   for (let i = 1; i < points.length - 1; i++) {
     const pt = points[i];
-    const dx = pt.x - lastKept.x;
-    const dy = pt.y - lastKept.y;
-    if (Math.hypot(dx, dy) >= minDistance) {
+    const segDist = Math.hypot(pt.x - lastKept.x, pt.y - lastKept.y);
+    if (segDist >= minDistance) {
       decimated.push({ ...pt });
       lastKept = pt;
+      continue;
+    }
+
+    const next = points[i + 1];
+    const nextDist = Math.hypot(next.x - pt.x, next.y - pt.y);
+    if (segDist > 1e-6 && nextDist > 1e-6) {
+      const perpDist = pointToSegmentDistance(
+        pt.x,
+        pt.y,
+        lastKept.x,
+        lastKept.y,
+        next.x,
+        next.y
+      );
+      if (segDist >= minDistance * 0.5 || perpDist >= minDistance * 0.35) {
+        if (deflectionAngleDeg(lastKept, pt, next) >= SHARP_CORNER_DEFLECTION_DEG) {
+          decimated.push({ ...pt });
+          lastKept = pt;
+        }
+      }
     }
   }
   decimated.push({ ...points[points.length - 1] });
@@ -136,19 +176,32 @@ export function smoothStrokePoints(
     const prev = decimated[i - 1];
     const curr = decimated[i];
     const next = decimated[i + 1];
-    smoothed.push({
-      x: prev.x * 0.2 + curr.x * 0.6 + next.x * 0.2,
-      y: prev.y * 0.2 + curr.y * 0.6 + next.y * 0.2,
-      ...(curr.p !== undefined ? { p: curr.p } : {}),
-    });
+    const lenU = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+    const lenV = Math.hypot(next.x - curr.x, next.y - curr.y);
+    const theta = deflectionAngleDeg(prev, curr, next);
+    const isSharpCorner =
+      theta >= SHARP_CORNER_DEFLECTION_DEG ||
+      ((lenU < minDistance * 1.5 || lenV < minDistance * 1.5) && theta >= 20);
+
+    if (isSharpCorner) {
+      smoothed.push({ ...curr });
+    } else {
+      smoothed.push({
+        x: prev.x * 0.15 + curr.x * 0.7 + next.x * 0.15,
+        y: prev.y * 0.15 + curr.y * 0.7 + next.y * 0.15,
+        ...(curr.p !== undefined ? { p: curr.p } : {}),
+      });
+    }
   }
   smoothed.push({ ...decimated[decimated.length - 1] });
   return smoothed;
 }
 
 /**
- * Converts normalized StrokePoint[] (0..1) into a smooth quadratic Bezier SVG path
- * scaled into the provided coordinate space (default 1000 x 1414.21).
+ * Converts normalized StrokePoint[] (0..1) into a corner-preserving SVG path
+ * scaled into the provided coordinate space (default 1000 x 1414.21):
+ * sharp corners (>= 35 deg) emit exact line segments while gentle curves use
+ * smooth quadratic Bezier midpoints.
  */
 export function svgPathForPoints(
   points: StrokePoint[],
@@ -173,11 +226,16 @@ export function svgPathForPoints(
 
   const parts: string[] = [`M ${fmt(px(p0))} ${fmt(py(p0))}`];
   for (let i = 1; i < points.length - 1; i++) {
-    const curr = points[i];
-    const next = points[i + 1];
-    const midX = ((curr.x + next.x) * 0.5) * widthScale;
-    const midY = ((curr.y + next.y) * 0.5) * heightScale;
-    parts.push(`Q ${fmt(px(curr))} ${fmt(py(curr))} ${fmt(midX)} ${fmt(midY)}`);
+    const prevPt = { x: px(points[i - 1]), y: py(points[i - 1]) };
+    const currPt = { x: px(points[i]), y: py(points[i]) };
+    const nextPt = { x: px(points[i + 1]), y: py(points[i + 1]) };
+    if (deflectionAngleDeg(prevPt, currPt, nextPt) >= SHARP_CORNER_DEFLECTION_DEG) {
+      parts.push(`L ${fmt(currPt.x)} ${fmt(currPt.y)}`);
+    } else {
+      const midX = (currPt.x + nextPt.x) * 0.5;
+      const midY = (currPt.y + nextPt.y) * 0.5;
+      parts.push(`Q ${fmt(currPt.x)} ${fmt(currPt.y)} ${fmt(midX)} ${fmt(midY)}`);
+    }
   }
   const last = points[points.length - 1];
   parts.push(`L ${fmt(px(last))} ${fmt(py(last))}`);
@@ -185,9 +243,9 @@ export function svgPathForPoints(
 }
 
 /**
- * Converts normalized StrokePoint[] into an exact cubic Bezier SVG path matching
- * svgPathForPoints() midpoint quadratic interpolation. Used for pdf-lib export
- * because pdf-lib's Q operator maps to PDF's `v` operator instead of true degree-2 Beziers.
+ * Converts normalized StrokePoint[] into an exact corner-preserving cubic Bezier
+ * SVG path matching svgPathForPoints(). Used for pdf-lib export because pdf-lib's
+ * Q operator maps to PDF's `v` operator instead of true degree-2 Beziers.
  */
 export function cubicSvgPathForPoints(
   points: StrokePoint[],
@@ -213,21 +271,31 @@ export function cubicSvgPathForPoints(
   const parts: string[] = [`M ${fmt(curX)} ${fmt(curY)}`];
 
   for (let i = 1; i < points.length - 1; i++) {
+    const prevPt = { x: px(points[i - 1]), y: py(points[i - 1]) };
     const qx = px(points[i]);
     const qy = py(points[i]);
-    const endX = ((points[i].x + points[i + 1].x) * 0.5) * widthScale;
-    const endY = ((points[i].y + points[i + 1].y) * 0.5) * heightScale;
+    const currPt = { x: qx, y: qy };
+    const nextPt = { x: px(points[i + 1]), y: py(points[i + 1]) };
 
-    const cp1x = curX + (2 / 3) * (qx - curX);
-    const cp1y = curY + (2 / 3) * (qy - curY);
-    const cp2x = endX + (2 / 3) * (qx - endX);
-    const cp2y = endY + (2 / 3) * (qy - endY);
+    if (deflectionAngleDeg(prevPt, currPt, nextPt) >= SHARP_CORNER_DEFLECTION_DEG) {
+      parts.push(`L ${fmt(qx)} ${fmt(qy)}`);
+      curX = qx;
+      curY = qy;
+    } else {
+      const endX = (qx + nextPt.x) * 0.5;
+      const endY = (qy + nextPt.y) * 0.5;
 
-    parts.push(
-      `C ${fmt(cp1x)} ${fmt(cp1y)} ${fmt(cp2x)} ${fmt(cp2y)} ${fmt(endX)} ${fmt(endY)}`
-    );
-    curX = endX;
-    curY = endY;
+      const cp1x = curX + (2 / 3) * (qx - curX);
+      const cp1y = curY + (2 / 3) * (qy - curY);
+      const cp2x = endX + (2 / 3) * (qx - endX);
+      const cp2y = endY + (2 / 3) * (qy - endY);
+
+      parts.push(
+        `C ${fmt(cp1x)} ${fmt(cp1y)} ${fmt(cp2x)} ${fmt(cp2y)} ${fmt(endX)} ${fmt(endY)}`
+      );
+      curX = endX;
+      curY = endY;
+    }
   }
 
   const last = points[points.length - 1];

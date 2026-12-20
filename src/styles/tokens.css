@@ -1,30 +1,41 @@
-:root {
+:root,
+[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Core concert-dark palette */
-  --bg-primary: #141416;
-  --bg-surface: #1e1f23;
-  --bg-elevated: #272930;
-  --bg-overlay: rgba(20, 20, 22, 0.88);
-  --border-subtle: rgba(243, 241, 236, 0.1);
-  --border-strong: rgba(243, 241, 236, 0.2);
+  /* Konsertscen Low-Glare Dark Palette */
+  --bg-primary: #090A0D;
+  --bg-surface: #111318;
+  --bg-elevated: #171A21;
+  --bg-stage: #050608;
+  --bg-header: #0D0F13;
+  --bg-hud: #101217;
+  --bg-overlay: rgba(9, 10, 13, 0.92);
 
-  /* Typography colors */
-  --text-primary: #f3f1ec;
-  --text-secondary: #b8b5ad;
-  --text-muted: #827f77;
-  --text-on-accent: #141416;
+  --border-subtle: #222630;
+  --border-strong: #373E4E;
 
-  /* Warm amber choir-stand accent */
-  --accent: #e5a93c;
-  --accent-hover: #f0b952;
-  --accent-muted: rgba(229, 169, 60, 0.18);
-  --accent-ring: rgba(229, 169, 60, 0.45);
+  /* Warm low-glare typography colors */
+  --text-primary: #E2DCCD;
+  --text-secondary: #9EA4B0;
+  --text-muted: #6C727F;
+  --text-on-accent: #090A0D;
+
+  /* Muted brass & cool stage-cue accents */
+  --accent: #D4A95A;
+  --accent-hover: #E1B76B;
+  --accent-muted: rgba(212, 169, 90, 0.16);
+  --accent-ring: rgba(212, 169, 90, 0.45);
+  --accent-secondary: #7AA4C9;
+  --accent-soft: #241E13;
+  --accent-border-soft: #544425;
 
   /* Semantic colors */
-  --danger: #e05d5d;
-  --success: #56b881;
-  --warning: #e5a93c;
+  --danger: #E05D5D;
+  --danger-bg: rgba(224, 93, 93, 0.16);
+  --danger-border: rgba(224, 93, 93, 0.38);
+  --success: #56B881;
+  --success-bg: rgba(86, 184, 129, 0.16);
+  --warning: #D4A95A;
 
   /* Annotation palette defaults */
   --ink-crimson: #d64545;
@@ -33,9 +44,11 @@
   --ink-charcoal: #1e1e22;
   --highlighter-amber: #f7c948;
 
-  /* Sheet paper & tint filters */
-  --sheet-bg: #fcfbf7;
-  --sheet-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  /* Stage-safe warm sheet paper & tint filters */
+  --sheet-bg: #E8E3D6;
+  --sheet-shadow: 0 4px 20px rgba(0, 0, 0, 0.55);
+  --panel-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  --popover-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
   --paper-filter-none: none;
   --paper-filter-warm: sepia(0.18) brightness(0.96) contrast(1.02);
   --paper-filter-night: invert(0.92) hue-rotate(180deg) brightness(0.9) contrast(1.06);
@@ -43,37 +56,56 @@
   /* Touch & sizing tokens */
   --touch-target-min: 48px;
   --toolbar-height: 56px;
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
   --radius-pill: 999px;
 
   /* Typography */
-  --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-mono: "Cascadia Code", "Consolas", monospace;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
 }
 
 [data-theme="light"] {
   color-scheme: light;
 
-  --bg-primary: #f4f1ea;
-  --bg-surface: #ffffff;
-  --bg-elevated: #eae5da;
-  --bg-overlay: rgba(244, 241, 234, 0.92);
-  --border-subtle: rgba(20, 20, 22, 0.1);
-  --border-strong: rgba(20, 20, 22, 0.22);
+  /* Konsertscen Dagsljus / Rehearsal Hall Light */
+  --bg-primary: #F4F1EA;
+  --bg-surface: #FAF8F3;
+  --bg-elevated: #EAE5DA;
+  --bg-stage: #E2DDD2;
+  --bg-header: #EFECE3;
+  --bg-hud: #FAF8F3;
+  --bg-overlay: rgba(23, 24, 28, 0.52);
 
-  --text-primary: #18181b;
-  --text-secondary: #4e4c46;
-  --text-muted: #78746c;
-  --text-on-accent: #141416;
+  --border-subtle: #D5CFC2;
+  --border-strong: #A9A294;
 
-  --accent: #c98617;
-  --accent-hover: #b67610;
-  --accent-muted: rgba(201, 134, 23, 0.14);
-  --accent-ring: rgba(201, 134, 23, 0.4);
+  --text-primary: #17181C;
+  --text-secondary: #4B4E56;
+  --text-muted: #70747D;
+  --text-on-accent: #FCFBF7;
 
-  --sheet-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  --accent: #9A6B14;
+  --accent-hover: #7E560E;
+  --accent-muted: rgba(154, 107, 20, 0.12);
+  --accent-ring: rgba(154, 107, 20, 0.40);
+  --accent-secondary: #3D6487;
+  --accent-soft: #F3EAD7;
+  --accent-border-soft: #CEB482;
+
+  --danger: #B83838;
+  --danger-bg: rgba(184, 56, 56, 0.11);
+  --danger-border: rgba(184, 56, 56, 0.35);
+  --success: #257A4B;
+  --success-bg: rgba(37, 122, 75, 0.12);
+  --warning: #9A6B14;
+
+  --sheet-bg: #FCFBF7;
+  --sheet-shadow: 0 2px 12px rgba(17, 18, 22, 0.12);
+  --panel-shadow: 0 10px 28px rgba(17, 18, 22, 0.14);
+  --popover-shadow: 0 8px 22px rgba(17, 18, 22, 0.14);
 }
 
 [data-paper-tint="none"] {

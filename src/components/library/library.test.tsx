@@ -1,8 +1,11 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useState } from 'react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createDefaultLibraryNavigationState,
   DEFAULT_APP_SETTINGS,
   type LibraryFolder,
+  type LibraryNavigationState,
   type ScoreRecord,
   type Setlist,
 } from '../../types';
@@ -92,8 +95,9 @@ describe('LibraryView & SetlistView', () => {
     expect(screen.getByText('Gläns över sjö och strand')).toBeTruthy();
     expect(screen.queryByText('Uti vår hage', { selector: '.score-card-title' })).toBeNull();
 
-    // Clear search and test favorites filter
+    // Clear search and test favorites filter via Filter dropdown
     fireEvent.click(screen.getByLabelText('Rensa sökning'));
+    fireEvent.click(screen.getByRole('button', { name: /Filtrera/i }));
     fireEvent.click(screen.getByText('Favoriter'));
     expect(screen.queryByText('Gläns över sjö och strand')).toBeNull();
 
@@ -562,10 +566,15 @@ describe('LibraryView F9 folder display, tooltip & search', () => {
     expect(julCard.querySelector('.score-card-folder span')?.textContent).toBe(
       '2025-12 julkonsert',
     );
-    expect(julCard.querySelector('.score-card-open')?.getAttribute('title')).toBe(
-      scores[0].filePath,
-    );
-    expect(julCard.querySelectorAll(`[title="${scores[0].filePath.replace(/\\/g, '\\\\')}"]`)).toHaveLength(1);
+    expect(julCard.querySelector('.score-card-open')?.getAttribute('title')).toBeNull();
+    const julTooltipAnchor = julCard.querySelector('[data-tooltip]') as HTMLElement | null;
+    expect(julTooltipAnchor?.getAttribute('data-tooltip')).toBe(scores[0].filePath);
+    expect(
+      julCard.querySelectorAll(`[data-tooltip="${scores[0].filePath.replace(/\\/g, '\\\\')}"]`),
+    ).toHaveLength(1);
+    fireEvent.mouseEnter(julTooltipAnchor!);
+    expect(screen.getByRole('tooltip').textContent).toContain(scores[0].filePath);
+    fireEvent.mouseLeave(julTooltipAnchor!);
 
     const dryckCard = byTitle('Helan går');
     expect(dryckCard.querySelector('.score-card-folder span')?.textContent).toBe(
@@ -935,5 +944,571 @@ describe('SetlistView M5 folder import & sync', () => {
     expect(screen.getByRole('status').textContent).toContain(
       'Mappen synkad (2 stycken totalt).',
     );
+  });
+});
+
+describe('LibraryView & SetlistView sort, filter, controlled state & unified tooltips', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    cleanup();
+  });
+
+  it('sorts library scores by title, recent, pages, and bpm with nulls always last, and combines multi-filters', () => {
+    const folders = [makeFolder('C:\\Noter')];
+    const scores: ScoreRecord[] = [
+      makeScore({
+        id: 's-alpha',
+        title: 'Alfa',
+        filePath: 'C:\\Noter\\Jul\\alfa.pdf',
+        pageCount: 10,
+        lastOpenedAt: '2026-12-01T10:00:00Z',
+        savedBpm: 120,
+        favorite: true,
+        tags: ['Bas', 'Jul'],
+        savedPitch: { midiNotes: [48] },
+      }),
+      makeScore({
+        id: 's-beta',
+        title: 'Beta',
+        filePath: 'C:\\Noter\\Vår\\beta.pdf',
+        pageCount: 4,
+        lastOpenedAt: '2026-12-05T10:00:00Z',
+        savedBpm: 72,
+        favorite: false,
+        tags: ['Tenor'],
+        savedPitch: null,
+      }),
+      makeScore({
+        id: 's-gamma',
+        title: 'Gamma',
+        filePath: 'C:\\Noter\\Jul\\gamma.pdf',
+        pageCount: 8,
+        lastOpenedAt: null,
+        savedBpm: null,
+        favorite: true,
+        tags: ['Sopran'],
+        savedPitch: { midiNotes: [60] },
+      }),
+    ];
+
+    const { container } = render(
+      <I18nProvider language="sv">
+        <LibraryView
+          scores={scores}
+          folders={folders}
+          setlists={[]}
+          settings={DEFAULT_APP_SETTINGS}
+          onOpenScore={vi.fn()}
+          onOpenSetlist={vi.fn()}
+          onAddFolder={vi.fn()}
+          onRemoveFolder={vi.fn()}
+          onScanLibrary={vi.fn()}
+          onOpenPdfFiles={vi.fn()}
+          onUpdateScore={vi.fn()}
+          onDeleteScore={vi.fn()}
+          onSetlistsChange={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    const cardTitles = () =>
+      Array.from(container.querySelectorAll('.score-card-title')).map(
+        (el) => el.textContent,
+      );
+
+    // Default: title asc
+    expect(cardTitles()).toEqual(['Alfa', 'Beta', 'Gamma']);
+
+    // Title desc
+    fireEvent.click(screen.getByLabelText('Stigande'));
+    expect(cardTitles()).toEqual(['Gamma', 'Beta', 'Alfa']);
+
+    // Sort by pages asc/desc
+    fireEvent.click(screen.getByRole('button', { name: /Sortera/i }));
+    fireEvent.click(screen.getByText('Sidantal'));
+    expect(cardTitles()).toEqual(['Beta', 'Gamma', 'Alfa']);
+    fireEvent.click(screen.getByLabelText('Stigande'));
+    expect(cardTitles()).toEqual(['Alfa', 'Gamma', 'Beta']);
+
+    // Sort by recent desc and asc: null lastOpenedAt (Gamma) ALWAYS at end
+    fireEvent.click(screen.getByRole('button', { name: /Sortera/i }));
+    fireEvent.click(screen.getByText('Senast öppnad'));
+    expect(cardTitles()).toEqual(['Beta', 'Alfa', 'Gamma']);
+    fireEvent.click(screen.getByLabelText('Fallande'));
+    expect(cardTitles()).toEqual(['Alfa', 'Beta', 'Gamma']);
+
+    // Sort by BPM asc and desc: null savedBpm (Gamma) ALWAYS at end
+    fireEvent.click(screen.getByRole('button', { name: /Sortera/i }));
+    fireEvent.click(screen.getByText('Tempo (BPM)'));
+    expect(cardTitles()).toEqual(['Beta', 'Alfa', 'Gamma']);
+    fireEvent.click(screen.getByLabelText('Stigande'));
+    expect(cardTitles()).toEqual(['Alfa', 'Beta', 'Gamma']);
+
+    // Multi-filter: OR within tags, AND across status/folders
+    fireEvent.click(screen.getByRole('button', { name: /Filtrera/i }));
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Tenor' }));
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Sopran' }));
+    expect(cardTitles()).toEqual(['Beta', 'Gamma']);
+
+    // Add Favorites (AND with tags) -> only Gamma
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Favoriter' }));
+    expect(cardTitles()).toEqual(['Gamma']);
+
+    // Badge shows 3 active filters (Tenor, Sopran, Favoriter)
+    expect(container.querySelector('.sort-filter-badge')?.textContent).toBe('3');
+
+    // Clear filters button resets everything
+    fireEvent.click(screen.getByText('Rensa filter'));
+    expect(cardTitles()).toEqual(['Alfa', 'Beta', 'Gamma']);
+    expect(screen.queryByText('Rensa filter')).toBeNull();
+
+    // Folder filter + Escape closes dropdown without breaking modal Escape
+    fireEvent.click(screen.getByRole('button', { name: /Filtrera/i }));
+    expect(screen.getByRole('menu')).toBeTruthy();
+    const foldersGroup = screen.getByRole('group', { name: 'Mappar' });
+    fireEvent.click(within(foldersGroup).getByRole('menuitemcheckbox', { name: 'Jul' }));
+    expect(cardTitles()).toEqual(['Alfa', 'Gamma']);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    // Zero native title attributes anywhere in LibraryView
+    expect(container.querySelectorAll('[title]')).toHaveLength(0);
+
+    // Icon-only buttons expose unified Tooltip on hover
+    const settingsBtn = screen.getByLabelText('Inställningar');
+    const settingsAnchor = settingsBtn.closest('[data-tooltip]') as HTMLElement;
+    expect(settingsAnchor).toBeTruthy();
+    fireEvent.mouseEnter(settingsAnchor);
+    expect(screen.getByRole('tooltip').textContent).toBe('Inställningar');
+    fireEvent.mouseLeave(settingsAnchor);
+  });
+
+  it('supports controlled LibraryNavigationState prop updates', () => {
+    const onStateSpy = vi.fn();
+    let latestState: LibraryNavigationState = createDefaultLibraryNavigationState();
+
+    function ControlledHarness() {
+      const [navState, setNavState] = useState<LibraryNavigationState>(() =>
+        createDefaultLibraryNavigationState(),
+      );
+      return (
+        <I18nProvider language="sv">
+          <LibraryView
+            scores={[makeScore({ id: 's1', title: 'Stycke 1' })]}
+            folders={[]}
+            setlists={[
+              {
+                id: 'sl-1',
+                name: 'Konsert',
+                createdAt: '2026-12-01T10:00:00Z',
+                items: [],
+              },
+            ]}
+            settings={DEFAULT_APP_SETTINGS}
+            navigationState={navState}
+            onNavigationStateChange={(updater) => {
+              setNavState((prev) => {
+                const next = updater(prev);
+                latestState = next;
+                onStateSpy(next);
+                return next;
+              });
+            }}
+            onOpenScore={vi.fn()}
+            onOpenSetlist={vi.fn()}
+            onAddFolder={vi.fn()}
+            onRemoveFolder={vi.fn()}
+            onScanLibrary={vi.fn()}
+            onOpenPdfFiles={vi.fn()}
+            onUpdateScore={vi.fn()}
+            onDeleteScore={vi.fn()}
+            onSetlistsChange={vi.fn()}
+            onOpenSettings={vi.fn()}
+          />
+        </I18nProvider>
+      );
+    }
+
+    render(<ControlledHarness />);
+
+    fireEvent.click(screen.getByRole('tab', { name: /Spellistor/i }));
+    expect(onStateSpy).toHaveBeenCalled();
+    expect(latestState.activeTab).toBe('setlists');
+    expect(latestState.selectedSetlistId).toBe('sl-1');
+    expect(screen.getByRole('heading', { name: 'Konsert' })).toBeTruthy();
+  });
+
+  it('sorts and filters SetlistView sidebar and detail items, preserves raw/resolved indices, and disables reorder with tooltip', async () => {
+    const scores: ScoreRecord[] = [
+      makeScore({
+        id: 's1',
+        title: 'Zebra',
+        pageCount: 12,
+        lastOpenedAt: '2026-12-01T10:00:00Z',
+        savedBpm: 110,
+        favorite: false,
+        tags: ['Bas'],
+      }),
+      makeScore({
+        id: 's2',
+        title: 'Anna',
+        pageCount: 3,
+        lastOpenedAt: null,
+        savedBpm: null,
+        favorite: true,
+        tags: ['Jul'],
+        savedPitch: { midiNotes: [52] },
+      }),
+    ];
+
+    const setlists: Setlist[] = [
+      {
+        id: 'sl-manual',
+        name: 'Blandad konsert',
+        createdAt: '2026-12-01T10:00:00Z',
+        items: [
+          { scoreId: 'missing-1', position: 0 },
+          { scoreId: 's1', position: 1 },
+          { scoreId: 's2', position: 2 },
+        ],
+      },
+      {
+        id: 'sl-folder-empty',
+        name: 'Mapp tom',
+        createdAt: '2026-12-05T10:00:00Z',
+        sourceFolderPath: 'C:\\Noter\\Mapp',
+        items: [],
+      },
+    ];
+
+    const setItemsSpy = vi
+      .spyOn(tauriApi, 'setSetlistItems')
+      .mockResolvedValue({
+        ...setlists[0],
+        items: [
+          { scoreId: 'missing-1', position: 0 },
+          { scoreId: 's1', position: 1 },
+        ],
+      });
+    const onOpenSetlist = vi.fn();
+
+    const { container } = render(
+      <I18nProvider language="sv">
+        <SetlistView
+          setlists={setlists}
+          scores={scores}
+          settings={DEFAULT_APP_SETTINGS}
+          onSetlistsChange={vi.fn()}
+          onOpenSetlist={onOpenSetlist}
+        />
+      </I18nProvider>,
+    );
+
+    // Zero native title attributes
+    expect(container.querySelectorAll('[title]')).toHaveLength(0);
+
+    // Sidebar sort by piece count desc -> Blandad konsert first
+    const sidebar = container.querySelector('.setlist-sidebar')!;
+    const sidebarNavNames = () =>
+      Array.from(sidebar.querySelectorAll('.setlist-nav-item > span:first-child')).map(
+        (el) => el.textContent,
+      );
+    expect(sidebarNavNames()).toEqual(['Blandad konsert', 'Mapp tom']);
+
+    fireEvent.click(sidebar.querySelector('.sort-filter-dir-btn')!);
+    expect(sidebarNavNames()).toEqual(['Mapp tom', 'Blandad konsert']);
+
+    // Sidebar filter: folder-linked + non-empty -> shows noMatchingSetlists
+    const sidebarFilterBtn = sidebar.querySelectorAll('.sort-filter-btn')[1];
+    fireEvent.click(sidebarFilterBtn);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Mappkopplade' }));
+    expect(sidebarNavNames()).toEqual(['Mapp tom']);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Icke-tomma' }));
+    expect(screen.getByText('Inga spellistor matchar filtret.')).toBeTruthy();
+    fireEvent.click(screen.getByText('Rensa filter'));
+
+    // Detail items: sort by title asc -> Anna (rawIdx 2, resolvedIdx 1) before Zebra (rawIdx 1, resolvedIdx 0)
+    const detail = container.querySelector('.setlist-detail')!;
+    const itemTitles = () =>
+      Array.from(detail.querySelectorAll('.setlist-item-title')).map(
+        (el) => el.textContent,
+      );
+    expect(itemTitles()).toEqual(['missing-1', 'Zebra', 'Anna']);
+
+    const detailSortBtn = detail.querySelectorAll('.sort-filter-btn')[0];
+    fireEvent.click(detailSortBtn);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Titel' }));
+    expect(itemTitles()).toEqual(['Anna', 'missing-1', 'Zebra']);
+
+    // Position badge preserves rawIdx + 1 (Anna is #3, Zebra is #2)
+    const itemPositions = Array.from(
+      detail.querySelectorAll('.setlist-item-pos'),
+    ).map((el) => el.textContent);
+    expect(itemPositions).toEqual(['3', '1', '2']);
+
+    // MoveUp / MoveDown disabled with reorderDisabledTooltip when sorted
+    const moveUpBtns = screen.getAllByLabelText('Flytta upp') as HTMLButtonElement[];
+    expect(moveUpBtns.every((b) => b.disabled)).toBe(true);
+    const moveUpAnchor = moveUpBtns[0].closest('[data-tooltip]') as HTMLElement;
+    fireEvent.mouseEnter(moveUpAnchor);
+    expect(screen.getByRole('tooltip').textContent).toContain(
+      'Ändra ordning är inaktiverat medan sortering eller filtrering är aktiv.',
+    );
+    fireEvent.mouseLeave(moveUpAnchor);
+
+    // Filter items by Favoriter -> only Anna visible, clicking launches resolvedIdx 1
+    const detailFilterBtn = detail.querySelectorAll('.sort-filter-btn')[1];
+    fireEvent.click(detailFilterBtn);
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Favoriter' }));
+    expect(itemTitles()).toEqual(['Anna']);
+
+    fireEvent.click(screen.getByText('Anna'));
+    expect(onOpenSetlist).toHaveBeenCalledWith(setlists[0], 1);
+
+    // Removing Anna while sorted/filtered removes rawIdx 2 (keeping missing-1 and s1)
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText('Ta bort från spellista'));
+    });
+    expect(setItemsSpy).toHaveBeenCalledWith('sl-manual', [
+      { scoreId: 'missing-1', position: 0 },
+      { scoreId: 's1', position: 1 },
+    ]);
+
+    // Filter by BPM when only Anna (null BPM) was left or filter Has pitch + Has BPM -> empty items message
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Har tempo' }));
+    expect(
+      screen.getByText('Inga stycken i spellistan matchar filtret.'),
+    ).toBeTruthy();
+  });
+
+  it('portals SortFilterControls menu and clamps within desktop right-edge and narrow tablet portrait viewports', () => {
+    const scores: ScoreRecord[] = [
+      makeScore({ id: 's1', title: 'Stycke A', favorite: true, tags: ['Bas'] }),
+      makeScore({ id: 's2', title: 'Stycke B', favorite: false, tags: ['Tenor'] }),
+    ];
+
+    const origInnerWidth = window.innerWidth;
+    const origInnerHeight = window.innerHeight;
+    const origGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+
+    const mockViewport = (vw: number, vh: number) => {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: vw,
+      });
+      Object.defineProperty(window, 'innerHeight', {
+        configurable: true,
+        writable: true,
+        value: vh,
+      });
+    };
+
+    try {
+      // 1) Desktop right-edge scenario: Filtrera button near right edge of 1280x800 viewport
+      mockViewport(1280, 800);
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+        function (this: HTMLElement) {
+          if (this.classList.contains('sort-filter-menu')) {
+            return {
+              x: 0,
+              y: 0,
+              top: 0,
+              left: 0,
+              right: 280,
+              bottom: 300,
+              width: 280,
+              height: 300,
+              toJSON: () => ({}),
+            } as DOMRect;
+          }
+          if (
+            this.tagName === 'BUTTON' &&
+            this.textContent?.includes('Filtrera')
+          ) {
+            return {
+              x: 1170,
+              y: 80,
+              top: 80,
+              left: 1170,
+              right: 1262,
+              bottom: 124,
+              width: 92,
+              height: 44,
+              toJSON: () => ({}),
+            } as DOMRect;
+          }
+          return origGetBoundingClientRect.call(this);
+        },
+      );
+
+      const { unmount } = render(
+        <I18nProvider language="sv">
+          <LibraryView
+            scores={scores}
+            folders={[]}
+            setlists={[]}
+            settings={DEFAULT_APP_SETTINGS}
+            onOpenScore={vi.fn()}
+            onOpenSetlist={vi.fn()}
+            onAddFolder={vi.fn()}
+            onRemoveFolder={vi.fn()}
+            onScanLibrary={vi.fn()}
+            onOpenPdfFiles={vi.fn()}
+            onUpdateScore={vi.fn()}
+            onDeleteScore={vi.fn()}
+            onSetlistsChange={vi.fn()}
+            onOpenSettings={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Filtrera/i }));
+      const desktopMenu = screen.getByRole('menu');
+      expect(desktopMenu.parentElement).toBe(document.body);
+      const desktopLeft = Number.parseInt(desktopMenu.style.left, 10);
+      const desktopTop = Number.parseInt(desktopMenu.style.top, 10);
+      expect(desktopLeft).toBeGreaterThanOrEqual(12);
+      expect(desktopLeft + 280).toBeLessThanOrEqual(1280 - 12);
+      expect(desktopTop).toBeGreaterThanOrEqual(12);
+
+      // Pointerdown + click inside portaled menu toggles filter without premature close
+      const favItem = screen.getByRole('menuitemcheckbox', {
+        name: 'Favoriter',
+      });
+      fireEvent.pointerDown(favItem);
+      fireEvent.click(favItem);
+      expect(screen.getByRole('menu')).toBeTruthy();
+      expect(favItem.getAttribute('aria-checked')).toBe('true');
+
+      // Internal scroll inside menu does NOT close menu
+      fireEvent.scroll(desktopMenu);
+      expect(screen.getByRole('menu')).toBeTruthy();
+
+      unmount();
+
+      // 2) Tablet portrait narrow/bottom-edge scenario (420x740)
+      mockViewport(420, 740);
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+        function (this: HTMLElement) {
+          if (this.classList.contains('sort-filter-menu')) {
+            return {
+              x: 0,
+              y: 0,
+              top: 0,
+              left: 0,
+              right: 280,
+              bottom: 320,
+              width: 280,
+              height: 320,
+              toJSON: () => ({}),
+            } as DOMRect;
+          }
+          if (
+            this.tagName === 'BUTTON' &&
+            this.textContent?.includes('Filtrera')
+          ) {
+            return {
+              x: 300,
+              y: 640,
+              top: 640,
+              left: 300,
+              right: 408,
+              bottom: 684,
+              width: 108,
+              height: 44,
+              toJSON: () => ({}),
+            } as DOMRect;
+          }
+          return origGetBoundingClientRect.call(this);
+        },
+      );
+
+      render(
+        <I18nProvider language="sv">
+          <LibraryView
+            scores={scores}
+            folders={[]}
+            setlists={[]}
+            settings={DEFAULT_APP_SETTINGS}
+            onOpenScore={vi.fn()}
+            onOpenSetlist={vi.fn()}
+            onAddFolder={vi.fn()}
+            onRemoveFolder={vi.fn()}
+            onScanLibrary={vi.fn()}
+            onOpenPdfFiles={vi.fn()}
+            onUpdateScore={vi.fn()}
+            onDeleteScore={vi.fn()}
+            onSetlistsChange={vi.fn()}
+            onOpenSettings={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Filtrera/i }));
+      const tabletMenu = screen.getByRole('menu');
+      const tabletLeft = Number.parseInt(tabletMenu.style.left, 10);
+      const tabletTop = Number.parseInt(tabletMenu.style.top, 10);
+      const tabletMaxW = Number.parseInt(tabletMenu.style.maxWidth, 10);
+      const tabletMaxH = Number.parseInt(tabletMenu.style.maxHeight, 10);
+
+      expect(tabletLeft).toBeGreaterThanOrEqual(12);
+      expect(tabletLeft + Math.min(280, tabletMaxW)).toBeLessThanOrEqual(420 - 12);
+      expect(tabletTop).toBeGreaterThanOrEqual(12);
+      expect(tabletTop).toBeLessThan(640); // flipped above trigger
+      expect(tabletTop + tabletMaxH).toBeLessThanOrEqual(740 - 12);
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: origInnerWidth,
+      });
+      Object.defineProperty(window, 'innerHeight', {
+        configurable: true,
+        writable: true,
+        value: origInnerHeight,
+      });
+    }
+  });
+
+  it('clears stale selectedSetlistId only after initial load resolves with 0 setlists', () => {
+    const onSelectedSetlistIdChange = vi.fn();
+    const { rerender } = render(
+      <I18nProvider language="sv">
+        <SetlistView
+          setlists={[]}
+          scores={[]}
+          settings={DEFAULT_APP_SETTINGS}
+          hasLoadedSetlists={false}
+          selectedSetlistId="stale-setlist-id"
+          onSelectedSetlistIdChange={onSelectedSetlistIdChange}
+          onSetlistsChange={vi.fn()}
+          onOpenSetlist={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    // Must not clear persisted selectedSetlistId while initial load is pending
+    expect(onSelectedSetlistIdChange).not.toHaveBeenCalled();
+
+    rerender(
+      <I18nProvider language="sv">
+        <SetlistView
+          setlists={[]}
+          scores={[]}
+          settings={DEFAULT_APP_SETTINGS}
+          hasLoadedSetlists={true}
+          selectedSetlistId="stale-setlist-id"
+          onSelectedSetlistIdChange={onSelectedSetlistIdChange}
+          onSetlistsChange={vi.fn()}
+          onOpenSetlist={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    // Once initial load resolves with 0 setlists, stale ID is cleared cleanly
+    expect(onSelectedSetlistIdChange).toHaveBeenCalledWith(null);
   });
 });

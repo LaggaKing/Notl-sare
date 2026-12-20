@@ -54,12 +54,12 @@ button,
   border: 1px solid transparent;
   background: transparent;
   border-radius: var(--radius-sm);
-  transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 80ms ease;
 }
 
 button:active:not(:disabled),
 [role="button"]:active:not([aria-disabled="true"]) {
-  transform: scale(0.97);
+  transform: scale(0.98);
 }
 
 button:disabled {
@@ -84,12 +84,18 @@ textarea {
   color: var(--text-primary);
   background-color: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   min-height: var(--touch-target-min);
   padding: 0 12px;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
-/* Custom subtle dark scrollbars */
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-muted);
+}
+
+/* Subtle stage-disciplined scrollbars */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -101,7 +107,7 @@ textarea {
 
 ::-webkit-scrollbar-thumb {
   background: var(--border-strong);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
 }
 
 .paper-tinted {

@@ -6,7 +6,10 @@ import {
   type AnnotationToolState,
   type AppSettings,
   type LibraryFolder,
+  type LibraryNavigationState,
+  type MetronomePreferences,
   type PageAnnotations,
+  type PianoPreferences,
   type SavedPitch,
   type ScoreMetadataPatch,
   type ScoreRecord,
@@ -15,6 +18,7 @@ import {
 } from './types';
 import { formatMessage, getTranslations, I18nProvider } from './i18n';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { Tooltip } from './components/common';
 import { LibraryView } from './components/library';
 import {
   ReaderView,
@@ -124,11 +128,13 @@ export function App() {
   const [folders, setFolders] = useState<LibraryFolder[]>([]);
   const [scores, setScores] = useState<ScoreRecord[]>([]);
   const [setlists, setSetlists] = useState<Setlist[]>([]);
+  const [hasLoadedLibraryData, setHasLoadedLibraryData] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [toast, setToast] = useState<AppToast | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [restoreEpoch, setRestoreEpoch] = useState(0);
+  const libraryNavState = settings.libraryNavigation;
 
   // Active reader state
   const [readerSession, setReaderSession] = useState<ActiveReaderSession | null>(
@@ -156,6 +162,8 @@ export function App() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const settingsRevRef = useRef(0);
+  const settingsDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasPendingDebouncedSettingsRef = useRef(false);
   const scoreUpdateRevRef = useRef<Record<string, number>>({});
   const annotationSaveRevRef = useRef<Record<string, number>>({});
   const loadedAnnotationKeysRef = useRef<Set<string>>(new Set());
@@ -198,13 +206,105 @@ export function App() {
     setToast(null);
   }, []);
 
+  const clearPendingDebouncedSettings = useCallback(() => {
+    if (settingsDebounceTimerRef.current !== null) {
+      clearTimeout(settingsDebounceTimerRef.current);
+      settingsDebounceTimerRef.current = null;
+    }
+    hasPendingDebouncedSettingsRef.current = false;
+  }, []);
+
+  const enqueueSaveSettings = useCallback((snapshot: AppSettings, rev: number) => {
+    void saveSettings(snapshot)
+      .then((persisted) => {
+        if (mountedRef.current && settingsRevRef.current === rev) {
+          settingsRef.current = persisted;
+          setSettings(persisted);
+        }
+      })
+      .catch(() => {
+        // Keep optimistic UI state on transient storage failure
+      });
+  }, []);
+
+  const flushPendingSettingsSave = useCallback(() => {
+    if (!hasPendingDebouncedSettingsRef.current) {
+      return;
+    }
+    clearPendingDebouncedSettings();
+    const rev = settingsRevRef.current;
+    enqueueSaveSettings(settingsRef.current, rev);
+  }, [clearPendingDebouncedSettings, enqueueSaveSettings]);
+
+  const persistSettingsPatch = useCallback(
+    (
+      patchOrUpdater:
+        | Partial<AppSettings>
+        | ((prev: AppSettings) => AppSettings),
+      options?: { debounceMs?: number },
+    ) => {
+      const prev = settingsRef.current;
+      const next =
+        typeof patchOrUpdater === 'function'
+          ? patchOrUpdater(prev)
+          : { ...prev, ...patchOrUpdater };
+      const rev = settingsRevRef.current + 1;
+      settingsRevRef.current = rev;
+      settingsRef.current = next;
+      setSettings(next);
+
+      if (options?.debounceMs && options.debounceMs > 0) {
+        hasPendingDebouncedSettingsRef.current = true;
+        if (settingsDebounceTimerRef.current !== null) {
+          clearTimeout(settingsDebounceTimerRef.current);
+        }
+        settingsDebounceTimerRef.current = setTimeout(() => {
+          settingsDebounceTimerRef.current = null;
+          flushPendingSettingsSave();
+        }, options.debounceMs);
+        return;
+      }
+
+      clearPendingDebouncedSettings();
+      enqueueSaveSettings(next, rev);
+    },
+    [clearPendingDebouncedSettings, enqueueSaveSettings, flushPendingSettingsSave],
+  );
+
   useEffect(() => {
     mountedRef.current = true;
+    const handlePageHide = () => {
+      flushPendingSettingsSave();
+    };
+    window.addEventListener('pagehide', handlePageHide);
     return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      flushPendingSettingsSave();
       mountedRef.current = false;
       if (toastTimerRef.current !== null) {
         clearTimeout(toastTimerRef.current);
       }
+    };
+  }, [flushPendingSettingsSave]);
+
+  // Suppress native context menu on non-editable UI surfaces (e.g. Windows touch hold)
+  useEffect(() => {
+    const handleContextMenu = (e: MouseEvent) => {
+      const target = e.target;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLElement &&
+          (target.isContentEditable ||
+            Boolean(target.closest('input, textarea, [contenteditable="true"]'))))
+      ) {
+        return;
+      }
+      e.preventDefault();
+    };
+    document.addEventListener('contextmenu', handleContextMenu, true);
+    return () => {
+      document.removeEventListener('contextmenu', handleContextMenu, true);
     };
   }, []);
 
@@ -227,14 +327,16 @@ export function App() {
           listSetlists(),
         ]);
       if (options?.forceApplySettings || settingsRevRef.current === revAtStart) {
+        clearPendingDebouncedSettings();
         settingsRef.current = loadedSettings;
         setSettings(loadedSettings);
       }
       setFolders(loadedFolders);
       setScores(loadedScores);
       setSetlists(loadedSetlists);
+      setHasLoadedLibraryData(true);
     },
-    [],
+    [clearPendingDebouncedSettings],
   );
 
   useEffect(() => {
@@ -437,29 +539,166 @@ export function App() {
 
   const handleUpdateSettings = useCallback(
     async (patch: Partial<AppSettings>) => {
-      const rev = settingsRevRef.current + 1;
-      settingsRevRef.current = rev;
-      const next: AppSettings = { ...settingsRef.current, ...patch };
-      settingsRef.current = next;
-      setSettings(next);
-      try {
-        const persisted = await saveSettings(next);
-        if (settingsRevRef.current === rev) {
-          settingsRef.current = persisted;
-          setSettings(persisted);
-        }
-      } catch {
-        // Keep optimistic UI state on transient storage failure
-      }
+      persistSettingsPatch(patch);
     },
-    [],
+    [persistSettingsPatch],
+  );
+
+  const handleLibraryNavigationChange = useCallback(
+    (updater: (prev: LibraryNavigationState) => LibraryNavigationState) => {
+      const prevNav = settingsRef.current.libraryNavigation;
+      const nextNav = updater(prevNav);
+      if (nextNav === prevNav) return;
+      const isSearchOnly =
+        nextNav.searchQuery !== prevNav.searchQuery &&
+        nextNav.activeTab === prevNav.activeTab &&
+        nextNav.selectedSetlistId === prevNav.selectedSetlistId &&
+        nextNav.librarySort === prevNav.librarySort &&
+        nextNav.libraryFilters === prevNav.libraryFilters &&
+        nextNav.setlistSort === prevNav.setlistSort &&
+        nextNav.setlistFilters === prevNav.setlistFilters &&
+        nextNav.setlistItemSort === prevNav.setlistItemSort &&
+        nextNav.setlistItemFilters === prevNav.setlistItemFilters;
+
+      persistSettingsPatch(
+        (prev) => ({
+          ...prev,
+          libraryNavigation: updater(prev.libraryNavigation),
+        }),
+        isSearchOnly ? { debounceMs: 250 } : undefined,
+      );
+    },
+    [persistSettingsPatch],
   );
 
   const handleAnnotationToolStateChange = useCallback(
     (next: AnnotationToolState) => {
-      void handleUpdateSettings({ annotationToolState: next });
+      persistSettingsPatch((prev) => ({ ...prev, annotationToolState: next }));
     },
-    [handleUpdateSettings],
+    [persistSettingsPatch],
+  );
+
+  const handleActiveLayerIdChange = useCallback(
+    (layerId: string) => {
+      persistSettingsPatch((prev) => {
+        if (prev.annotationPreferences.activeLayerId === layerId) return prev;
+        return {
+          ...prev,
+          annotationPreferences: {
+            ...prev.annotationPreferences,
+            activeLayerId: layerId,
+          },
+        };
+      });
+    },
+    [persistSettingsPatch],
+  );
+
+  const handleShowAllAnnotationsChange = useCallback(
+    (visible: boolean) => {
+      persistSettingsPatch((prev) => {
+        if (prev.annotationPreferences.showAllAnnotations === visible) return prev;
+        return {
+          ...prev,
+          annotationPreferences: {
+            ...prev.annotationPreferences,
+            showAllAnnotations: visible,
+          },
+        };
+      });
+    },
+    [persistSettingsPatch],
+  );
+
+  const handleAnnotationToolbarCollapsedChange = useCallback(
+    (collapsed: boolean) => {
+      persistSettingsPatch((prev) => {
+        if (prev.annotationPreferences.toolbarCollapsed === collapsed) return prev;
+        return {
+          ...prev,
+          annotationPreferences: {
+            ...prev.annotationPreferences,
+            toolbarCollapsed: collapsed,
+          },
+        };
+      });
+    },
+    [persistSettingsPatch],
+  );
+
+  const handleMetronomePreferencesChange = useCallback(
+    (patch: Partial<MetronomePreferences>) => {
+      const keys = Object.keys(patch);
+      const isVolumeOnly = keys.length === 1 && keys[0] === 'volume';
+      persistSettingsPatch(
+        (prev) => ({
+          ...prev,
+          metronomePreferences: {
+            ...prev.metronomePreferences,
+            ...patch,
+          },
+        }),
+        isVolumeOnly ? { debounceMs: 250 } : undefined,
+      );
+    },
+    [persistSettingsPatch],
+  );
+
+  const handlePianoPreferencesChange = useCallback(
+    (patch: Partial<PianoPreferences>) => {
+      const keys = Object.keys(patch);
+      const isVolumeOnly = keys.length === 1 && keys[0] === 'volume';
+      persistSettingsPatch(
+        (prev) => ({
+          ...prev,
+          pianoPreferences: {
+            ...prev.pianoPreferences,
+            ...patch,
+          },
+        }),
+        isVolumeOnly ? { debounceMs: 250 } : undefined,
+      );
+    },
+    [persistSettingsPatch],
+  );
+
+  const handleReaderZoomScaleChange = useCallback(
+    (zoomScale: number) => {
+      const clamped = Math.max(
+        1,
+        Math.min(4, Number.isFinite(zoomScale) ? zoomScale : 1),
+      );
+      if (Math.abs(settingsRef.current.readerPreferences.zoomScale - clamped) <= 1e-6) {
+        return;
+      }
+      persistSettingsPatch(
+        (prev) => ({
+          ...prev,
+          readerPreferences: {
+            ...prev.readerPreferences,
+            zoomScale: clamped,
+          },
+        }),
+        clamped === 1 ? undefined : { debounceMs: 250 },
+      );
+    },
+    [persistSettingsPatch],
+  );
+
+  const handleReaderHalfPageModeChange = useCallback(
+    (halfPageMode: boolean) => {
+      if (settingsRef.current.readerPreferences.halfPageMode === halfPageMode) {
+        return;
+      }
+      persistSettingsPatch((prev) => ({
+        ...prev,
+        readerPreferences: {
+          ...prev.readerPreferences,
+          halfPageMode,
+        },
+      }));
+    },
+    [persistSettingsPatch],
   );
 
   const annotationSession = useAnnotationSession({
@@ -469,6 +708,10 @@ export function App() {
     restoreEpoch,
     toolState: settings.annotationToolState,
     onToolStateChange: handleAnnotationToolStateChange,
+    activeLayerId: settings.annotationPreferences.activeLayerId,
+    onActiveLayerIdChange: handleActiveLayerIdChange,
+    showAllAnnotations: settings.annotationPreferences.showAllAnnotations,
+    onShowAllAnnotationsChange: handleShowAllAnnotationsChange,
   });
 
   const handleUpdateScore = useCallback(
@@ -584,6 +827,7 @@ export function App() {
   );
 
   const openSingleScoreInReader = useCallback((score: ScoreRecord) => {
+    flushPendingSettingsSave();
     setIsAnnotating(false);
     setStampPaletteOpen(false);
     setMetronomeOpen(false);
@@ -596,7 +840,7 @@ export function App() {
       setlistId: null,
       setlistIndex: 0,
     });
-  }, []);
+  }, [flushPendingSettingsSave]);
 
   const handleOpenPdfFiles = useCallback(async () => {
     try {
@@ -622,6 +866,7 @@ export function App() {
         .map((item) => byId.get(item.scoreId))
         .filter((s): s is ScoreRecord => s !== undefined);
       if (ordered.length === 0) return;
+      flushPendingSettingsSave();
       const safeIndex = Math.max(0, Math.min(ordered.length - 1, startIndex));
       const target = ordered[safeIndex];
       setIsAnnotating(false);
@@ -638,7 +883,7 @@ export function App() {
         setlistIndex: safeIndex,
       });
     },
-    [scores],
+    [scores, flushPendingSettingsSave],
   );
 
   const handleSelectSetlistScore = useCallback(
@@ -664,8 +909,8 @@ export function App() {
   );
 
   const handleBackToLibrary = useCallback(() => {
+    flushPendingSettingsSave();
     metronomeEngine.stop();
-    metronomeEngine.setAudible(false);
     pianoEngine.stopAll();
     setIsAnnotating(false);
     setStampPaletteOpen(false);
@@ -673,7 +918,7 @@ export function App() {
     setPianoOpen(false);
     setVisibleReaderPages([]);
     setReaderSession(null);
-  }, []);
+  }, [flushPendingSettingsSave]);
 
   const handlePlaySavedPitch = useCallback(
     (pitch: SavedPitch) => {
@@ -729,6 +974,7 @@ export function App() {
   }, [activeScore, isExportingPdf, annotationsByPage, showErrorToast, showSuccessToast]);
 
   const handleBackupRestored = useCallback(async () => {
+    clearPendingDebouncedSettings();
     preloadGenRef.current += 1;
     loadedAnnotationKeysRef.current.clear();
     inFlightAnnotationKeysRef.current.clear();
@@ -738,7 +984,7 @@ export function App() {
     settingsRevRef.current += 1;
     setRestoreEpoch((n) => n + 1);
     await refreshLibraryData({ forceApplySettings: true });
-  }, [refreshLibraryData]);
+  }, [clearPendingDebouncedSettings, refreshLibraryData]);
 
   const handleTwoFingerGesture = useCallback(
     (gesture: TwoFingerGestureType) => {
@@ -850,6 +1096,8 @@ export function App() {
         onDockPositionChange={(pos) =>
           void handleUpdateSettings({ annotationToolbarDock: pos })
         }
+        collapsed={settings.annotationPreferences.toolbarCollapsed}
+        onCollapsedChange={handleAnnotationToolbarCollapsedChange}
       />
       <StampPalette
         open={stampPaletteOpen}
@@ -876,6 +1124,8 @@ export function App() {
       language={settings.language}
       isOpen={metronomeOpen}
       onClose={() => setMetronomeOpen(false)}
+      preferences={settings.metronomePreferences}
+      onPreferencesChange={handleMetronomePreferencesChange}
       onSaveTempo={(bpm: number, timeSignature: TimeSignature) =>
         handleUpdateScore(activeScore.id, {
           savedBpm: bpm,
@@ -893,6 +1143,8 @@ export function App() {
       savedPitch={activeScore.savedPitch}
       isOpen={pianoOpen}
       onClose={() => setPianoOpen(false)}
+      preferences={settings.pianoPreferences}
+      onPreferencesChange={handlePianoPreferencesChange}
       onSavePitch={(pitch: SavedPitch) =>
         handleUpdateScore(activeScore.id, { savedPitch: pitch })
       }
@@ -945,6 +1197,10 @@ export function App() {
             annotationsReady={annotationsReady}
             onError={showErrorToast}
             onTwoFingerGesture={handleTwoFingerGesture}
+            initialZoomScale={settings.readerPreferences.zoomScale}
+            onZoomScaleChange={handleReaderZoomScaleChange}
+            initialHalfPageMode={settings.readerPreferences.halfPageMode}
+            onHalfPageModeChange={handleReaderHalfPageModeChange}
             renderPageOverlay={renderPageOverlay}
             annotationToolbarSlot={annotationToolbarSlot}
             metronomeSlot={metronomeSlot}
@@ -957,8 +1213,11 @@ export function App() {
           folders={folders}
           setlists={setlists}
           settings={settings}
+          hasLoadedLibraryData={hasLoadedLibraryData}
           isScanning={isScanning}
           statusMessage={statusMessage}
+          navigationState={libraryNavState}
+          onNavigationStateChange={handleLibraryNavigationChange}
           onDismissStatus={() => setStatusMessage(null)}
           onOpenScore={openSingleScoreInReader}
           onOpenSetlist={handleOpenSetlist}
@@ -996,18 +1255,15 @@ export function App() {
           }}
         >
           <span style={{ fontSize: '0.92rem', flex: 1 }}>{toast.message}</span>
-          <button
-            type="button"
-            onClick={dismissToast}
-            aria-label={t.common.close}
-            style={{
-              minWidth: 36,
-              minHeight: 36,
-              padding: 4,
-            }}
-          >
-            <X size={16} />
-          </button>
+          <Tooltip content={t.common.close}>
+            <button
+              type="button"
+              onClick={dismissToast}
+              aria-label={t.common.close}
+            >
+              <X size={16} />
+            </button>
+          </Tooltip>
         </div>
       )}
 

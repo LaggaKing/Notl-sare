@@ -603,6 +603,253 @@ impl Default for AnnotationToolState {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SortDirection {
+    Asc,
+    Desc,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum LibraryTabMode {
+    Scores,
+    Setlists,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum LibrarySortField {
+    Title,
+    Recent,
+    Pages,
+    Bpm,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SetlistSortField {
+    Name,
+    Created,
+    Count,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SetlistItemSortField {
+    Position,
+    Title,
+    Recent,
+    Pages,
+    Bpm,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LibrarySortConfig {
+    pub field: LibrarySortField,
+    pub dir: SortDirection,
+}
+
+impl Default for LibrarySortConfig {
+    fn default() -> Self {
+        Self {
+            field: LibrarySortField::Title,
+            dir: SortDirection::Asc,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LibraryScoreFilters {
+    pub favorites: bool,
+    pub recent: bool,
+    pub has_pitch: bool,
+    pub has_bpm: bool,
+    pub tags: Vec<String>,
+    pub folders: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SetlistSortConfig {
+    pub field: SetlistSortField,
+    pub dir: SortDirection,
+}
+
+impl Default for SetlistSortConfig {
+    fn default() -> Self {
+        Self {
+            field: SetlistSortField::Name,
+            dir: SortDirection::Asc,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SetlistSourceFilter {
+    All,
+    Folder,
+    Manual,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SetlistEmptinessFilter {
+    All,
+    NonEmpty,
+    Empty,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SetlistFilters {
+    pub source: SetlistSourceFilter,
+    pub emptiness: SetlistEmptinessFilter,
+}
+
+impl Default for SetlistFilters {
+    fn default() -> Self {
+        Self {
+            source: SetlistSourceFilter::All,
+            emptiness: SetlistEmptinessFilter::All,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SetlistItemSortConfig {
+    pub field: SetlistItemSortField,
+    pub dir: SortDirection,
+}
+
+impl Default for SetlistItemSortConfig {
+    fn default() -> Self {
+        Self {
+            field: SetlistItemSortField::Position,
+            dir: SortDirection::Asc,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SetlistItemFilters {
+    pub favorites: bool,
+    pub has_pitch: bool,
+    pub has_bpm: bool,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LibraryNavigationState {
+    pub active_tab: LibraryTabMode,
+    pub selected_setlist_id: Option<String>,
+    pub search_query: String,
+    pub library_sort: LibrarySortConfig,
+    pub library_filters: LibraryScoreFilters,
+    pub setlist_sort: SetlistSortConfig,
+    pub setlist_filters: SetlistFilters,
+    pub setlist_item_sort: SetlistItemSortConfig,
+    pub setlist_item_filters: SetlistItemFilters,
+}
+
+impl Default for LibraryNavigationState {
+    fn default() -> Self {
+        Self {
+            active_tab: LibraryTabMode::Scores,
+            selected_setlist_id: None,
+            search_query: String::new(),
+            library_sort: LibrarySortConfig::default(),
+            library_filters: LibraryScoreFilters::default(),
+            setlist_sort: SetlistSortConfig::default(),
+            setlist_filters: SetlistFilters::default(),
+            setlist_item_sort: SetlistItemSortConfig::default(),
+            setlist_item_filters: SetlistItemFilters::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReaderPreferences {
+    pub zoom_scale: f64,
+    pub half_page_mode: Option<bool>,
+}
+
+impl Default for ReaderPreferences {
+    fn default() -> Self {
+        Self {
+            zoom_scale: 1.0,
+            half_page_mode: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AnnotationPreferences {
+    pub show_all_annotations: bool,
+    pub active_layer_id: String,
+    pub toolbar_collapsed: bool,
+}
+
+impl Default for AnnotationPreferences {
+    fn default() -> Self {
+        Self {
+            show_all_annotations: true,
+            active_layer_id: "default".to_string(),
+            toolbar_collapsed: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MetronomePreferences {
+    pub bpm: u32,
+    pub time_signature: TimeSignature,
+    pub audible: bool,
+    pub volume: f64,
+    pub collapsed: bool,
+}
+
+impl Default for MetronomePreferences {
+    fn default() -> Self {
+        Self {
+            bpm: 100,
+            time_signature: TimeSignature::FourFour,
+            audible: false,
+            volume: 0.7,
+            collapsed: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PianoPreferences {
+    pub start_midi: i32,
+    pub volume: f64,
+    pub hold: bool,
+    pub collapsed: bool,
+}
+
+impl Default for PianoPreferences {
+    fn default() -> Self {
+        Self {
+            start_midi: 36,
+            volume: 0.75,
+            hold: false,
+            collapsed: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -621,6 +868,11 @@ pub struct AppSettings {
     pub two_finger_gestures_enabled: bool,
     pub annotation_toolbar_dock: AnnotationToolbarDock,
     pub annotation_tool_state: AnnotationToolState,
+    pub library_navigation: LibraryNavigationState,
+    pub reader_preferences: ReaderPreferences,
+    pub annotation_preferences: AnnotationPreferences,
+    pub metronome_preferences: MetronomePreferences,
+    pub piano_preferences: PianoPreferences,
 }
 
 impl Default for AppSettings {
@@ -641,6 +893,11 @@ impl Default for AppSettings {
             two_finger_gestures_enabled: true,
             annotation_toolbar_dock: AnnotationToolbarDock::Top,
             annotation_tool_state: AnnotationToolState::default(),
+            library_navigation: LibraryNavigationState::default(),
+            reader_preferences: ReaderPreferences::default(),
+            annotation_preferences: AnnotationPreferences::default(),
+            metronome_preferences: MetronomePreferences::default(),
+            piano_preferences: PianoPreferences::default(),
         }
     }
 }
@@ -2049,6 +2306,21 @@ fn sanitize_tool_color(color: String, fallback: &str) -> String {
     }
 }
 
+fn sanitize_filter_strings(values: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in values {
+        let trimmed: String = raw.trim().chars().take(512).collect();
+        if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
+            out.push(trimmed);
+            if out.len() >= 100 {
+                break;
+            }
+        }
+    }
+    out
+}
+
 fn sanitize_settings(mut settings: AppSettings) -> AppSettings {
     settings.reference_pitch_hz = clamp_reference_pitch(settings.reference_pitch_hz);
     let defaults = AnnotationToolState::default();
@@ -2070,6 +2342,55 @@ fn sanitize_settings(mut settings: AppSettings) -> AppSettings {
     ts.text_color =
         sanitize_tool_color(std::mem::take(&mut ts.text_color), &defaults.text_color);
     ts.text_opacity = clamp_tool_opacity(ts.text_opacity, defaults.text_opacity);
+
+    let nav = &mut settings.library_navigation;
+    nav.search_query = nav.search_query.chars().take(200).collect();
+    nav.selected_setlist_id = nav.selected_setlist_id.take().and_then(|id| {
+        let clean: String = id.trim().chars().take(128).collect();
+        if clean.is_empty() {
+            None
+        } else {
+            Some(clean)
+        }
+    });
+    nav.library_filters.tags =
+        sanitize_filter_strings(std::mem::take(&mut nav.library_filters.tags));
+    nav.library_filters.folders =
+        sanitize_filter_strings(std::mem::take(&mut nav.library_filters.folders));
+    nav.setlist_item_filters.tags =
+        sanitize_filter_strings(std::mem::take(&mut nav.setlist_item_filters.tags));
+
+    let rp = &mut settings.reader_preferences;
+    rp.zoom_scale = if rp.zoom_scale.is_finite() {
+        rp.zoom_scale.clamp(1.0, 4.0)
+    } else {
+        1.0
+    };
+
+    let ap = &mut settings.annotation_preferences;
+    let layer_clean: String = ap.active_layer_id.trim().chars().take(128).collect();
+    ap.active_layer_id = if layer_clean.is_empty() {
+        "default".to_string()
+    } else {
+        layer_clean
+    };
+
+    let mp = &mut settings.metronome_preferences;
+    mp.bpm = mp.bpm.clamp(30, 240);
+    mp.volume = if mp.volume.is_finite() {
+        mp.volume.clamp(0.0, 1.0)
+    } else {
+        0.7
+    };
+
+    let pp = &mut settings.piano_preferences;
+    pp.start_midi = pp.start_midi.clamp(24, 72);
+    pp.volume = if pp.volume.is_finite() {
+        pp.volume.clamp(0.0, 1.0)
+    } else {
+        0.75
+    };
+
     settings
 }
 
@@ -2081,6 +2402,162 @@ fn deserialize_field<T: serde::de::DeserializeOwned>(
     match map.get(key) {
         Some(val) if !val.is_null() => serde_json::from_value::<T>(val.clone()).unwrap_or(default),
         _ => default,
+    }
+}
+
+fn deserialize_string_vec_tolerant(
+    map: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Vec<String> {
+    let Some(arr) = map.get(key).and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+        .collect()
+}
+
+fn parse_library_navigation_tolerant(val: &serde_json::Value) -> LibraryNavigationState {
+    let defaults = LibraryNavigationState::default();
+    let Some(map) = val.as_object() else {
+        return defaults;
+    };
+
+    let library_sort = match map.get("librarySort").and_then(|v| v.as_object()) {
+        Some(sm) => LibrarySortConfig {
+            field: deserialize_field(sm, "field", defaults.library_sort.field),
+            dir: deserialize_field(sm, "dir", defaults.library_sort.dir),
+        },
+        None => defaults.library_sort,
+    };
+
+    let library_filters = match map.get("libraryFilters").and_then(|v| v.as_object()) {
+        Some(fm) => LibraryScoreFilters {
+            favorites: deserialize_field(fm, "favorites", defaults.library_filters.favorites),
+            recent: deserialize_field(fm, "recent", defaults.library_filters.recent),
+            has_pitch: deserialize_field(fm, "hasPitch", defaults.library_filters.has_pitch),
+            has_bpm: deserialize_field(fm, "hasBpm", defaults.library_filters.has_bpm),
+            tags: deserialize_string_vec_tolerant(fm, "tags"),
+            folders: deserialize_string_vec_tolerant(fm, "folders"),
+        },
+        None => defaults.library_filters,
+    };
+
+    let setlist_sort = match map.get("setlistSort").and_then(|v| v.as_object()) {
+        Some(sm) => SetlistSortConfig {
+            field: deserialize_field(sm, "field", defaults.setlist_sort.field),
+            dir: deserialize_field(sm, "dir", defaults.setlist_sort.dir),
+        },
+        None => defaults.setlist_sort,
+    };
+
+    let setlist_filters = match map.get("setlistFilters").and_then(|v| v.as_object()) {
+        Some(fm) => SetlistFilters {
+            source: deserialize_field(fm, "source", defaults.setlist_filters.source),
+            emptiness: deserialize_field(fm, "emptiness", defaults.setlist_filters.emptiness),
+        },
+        None => defaults.setlist_filters,
+    };
+
+    let setlist_item_sort = match map.get("setlistItemSort").and_then(|v| v.as_object()) {
+        Some(sm) => SetlistItemSortConfig {
+            field: deserialize_field(sm, "field", defaults.setlist_item_sort.field),
+            dir: deserialize_field(sm, "dir", defaults.setlist_item_sort.dir),
+        },
+        None => defaults.setlist_item_sort,
+    };
+
+    let setlist_item_filters = match map.get("setlistItemFilters").and_then(|v| v.as_object()) {
+        Some(fm) => SetlistItemFilters {
+            favorites: deserialize_field(fm, "favorites", defaults.setlist_item_filters.favorites),
+            has_pitch: deserialize_field(fm, "hasPitch", defaults.setlist_item_filters.has_pitch),
+            has_bpm: deserialize_field(fm, "hasBpm", defaults.setlist_item_filters.has_bpm),
+            tags: deserialize_string_vec_tolerant(fm, "tags"),
+        },
+        None => defaults.setlist_item_filters,
+    };
+
+    let selected_setlist_id = match map.get("selectedSetlistId") {
+        Some(serde_json::Value::String(s)) => Some(s.clone()),
+        _ => None,
+    };
+
+    LibraryNavigationState {
+        active_tab: deserialize_field(map, "activeTab", defaults.active_tab),
+        selected_setlist_id,
+        search_query: deserialize_field(map, "searchQuery", defaults.search_query),
+        library_sort,
+        library_filters,
+        setlist_sort,
+        setlist_filters,
+        setlist_item_sort,
+        setlist_item_filters,
+    }
+}
+
+fn parse_reader_preferences_tolerant(val: &serde_json::Value) -> ReaderPreferences {
+    let defaults = ReaderPreferences::default();
+    let Some(map) = val.as_object() else {
+        return defaults;
+    };
+    let half_page_mode = match map.get("halfPageMode") {
+        Some(serde_json::Value::Bool(b)) => Some(*b),
+        _ => None,
+    };
+    ReaderPreferences {
+        zoom_scale: deserialize_field(map, "zoomScale", defaults.zoom_scale),
+        half_page_mode,
+    }
+}
+
+fn parse_annotation_preferences_tolerant(val: &serde_json::Value) -> AnnotationPreferences {
+    let defaults = AnnotationPreferences::default();
+    let Some(map) = val.as_object() else {
+        return defaults;
+    };
+    AnnotationPreferences {
+        show_all_annotations: deserialize_field(
+            map,
+            "showAllAnnotations",
+            defaults.show_all_annotations,
+        ),
+        active_layer_id: deserialize_field(map, "activeLayerId", defaults.active_layer_id),
+        toolbar_collapsed: deserialize_field(map, "toolbarCollapsed", defaults.toolbar_collapsed),
+    }
+}
+
+fn parse_metronome_preferences_tolerant(val: &serde_json::Value) -> MetronomePreferences {
+    let defaults = MetronomePreferences::default();
+    let Some(map) = val.as_object() else {
+        return defaults;
+    };
+    let bpm = match map.get("bpm").and_then(|v| v.as_f64()) {
+        Some(n) if n.is_finite() => n.round().clamp(30.0, 240.0) as u32,
+        _ => defaults.bpm,
+    };
+    MetronomePreferences {
+        bpm,
+        time_signature: deserialize_field(map, "timeSignature", defaults.time_signature),
+        audible: deserialize_field(map, "audible", defaults.audible),
+        volume: deserialize_field(map, "volume", defaults.volume),
+        collapsed: deserialize_field(map, "collapsed", defaults.collapsed),
+    }
+}
+
+fn parse_piano_preferences_tolerant(val: &serde_json::Value) -> PianoPreferences {
+    let defaults = PianoPreferences::default();
+    let Some(map) = val.as_object() else {
+        return defaults;
+    };
+    let start_midi = match map.get("startMidi").and_then(|v| v.as_f64()) {
+        Some(n) if n.is_finite() => n.round().clamp(24.0, 72.0) as i32,
+        _ => defaults.start_midi,
+    };
+    PianoPreferences {
+        start_midi,
+        volume: deserialize_field(map, "volume", defaults.volume),
+        hold: deserialize_field(map, "hold", defaults.hold),
+        collapsed: deserialize_field(map, "collapsed", defaults.collapsed),
     }
 }
 
@@ -2126,6 +2603,26 @@ fn parse_settings_json_tolerant(json: &str) -> Result<AppSettings, String> {
         Some(ts_val) => parse_annotation_tool_state_tolerant(ts_val),
         None => defaults.annotation_tool_state,
     };
+    let library_navigation = match map.get("libraryNavigation") {
+        Some(v) => parse_library_navigation_tolerant(v),
+        None => defaults.library_navigation,
+    };
+    let reader_preferences = match map.get("readerPreferences") {
+        Some(v) => parse_reader_preferences_tolerant(v),
+        None => defaults.reader_preferences,
+    };
+    let annotation_preferences = match map.get("annotationPreferences") {
+        Some(v) => parse_annotation_preferences_tolerant(v),
+        None => defaults.annotation_preferences,
+    };
+    let metronome_preferences = match map.get("metronomePreferences") {
+        Some(v) => parse_metronome_preferences_tolerant(v),
+        None => defaults.metronome_preferences,
+    };
+    let piano_preferences = match map.get("pianoPreferences") {
+        Some(v) => parse_piano_preferences_tolerant(v),
+        None => defaults.piano_preferences,
+    };
     Ok(AppSettings {
         language: deserialize_field(map, "language", defaults.language),
         note_naming: deserialize_field(map, "noteNaming", defaults.note_naming),
@@ -2162,6 +2659,11 @@ fn parse_settings_json_tolerant(json: &str) -> Result<AppSettings, String> {
             defaults.annotation_toolbar_dock,
         ),
         annotation_tool_state,
+        library_navigation,
+        reader_preferences,
+        annotation_preferences,
+        metronome_preferences,
+        piano_preferences,
     })
 }
 
@@ -3104,5 +3606,141 @@ mod tests {
 
         drop(db);
         let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn settings_persist_r5_preferences_and_recover_tolerantly() {
+        let db = Db::open_in_memory().unwrap();
+
+        // 1. Defaults match TypeScript DEFAULT_APP_SETTINGS
+        let defaults = db.get_settings().unwrap();
+        assert_eq!(defaults.library_navigation.active_tab, LibraryTabMode::Scores);
+        assert_eq!(defaults.library_navigation.selected_setlist_id, None);
+        assert_eq!(defaults.library_navigation.search_query, "");
+        assert_eq!(defaults.library_navigation.library_sort.field, LibrarySortField::Title);
+        assert_eq!(defaults.library_navigation.library_sort.dir, SortDirection::Asc);
+        assert_eq!(defaults.library_navigation.setlist_sort.field, SetlistSortField::Name);
+        assert_eq!(defaults.library_navigation.setlist_item_sort.field, SetlistItemSortField::Position);
+        assert_eq!(defaults.library_navigation.setlist_filters.source, SetlistSourceFilter::All);
+        assert_eq!(defaults.library_navigation.setlist_filters.emptiness, SetlistEmptinessFilter::All);
+        assert_eq!(defaults.reader_preferences.zoom_scale, 1.0);
+        assert_eq!(defaults.reader_preferences.half_page_mode, None);
+        assert!(defaults.annotation_preferences.show_all_annotations);
+        assert_eq!(defaults.annotation_preferences.active_layer_id, "default");
+        assert!(!defaults.annotation_preferences.toolbar_collapsed);
+        assert_eq!(defaults.metronome_preferences.bpm, 100);
+        assert_eq!(defaults.metronome_preferences.time_signature, TimeSignature::FourFour);
+        assert!(!defaults.metronome_preferences.audible);
+        assert!((defaults.metronome_preferences.volume - 0.7).abs() < 1e-9);
+        assert!(!defaults.metronome_preferences.collapsed);
+        assert_eq!(defaults.piano_preferences.start_midi, 36);
+        assert!((defaults.piano_preferences.volume - 0.75).abs() < 1e-9);
+        assert!(!defaults.piano_preferences.hold);
+        assert!(!defaults.piano_preferences.collapsed);
+
+        // 2. Full round-trip + clamping/sanitization
+        let mut custom = defaults;
+        custom.library_navigation.active_tab = LibraryTabMode::Setlists;
+        custom.library_navigation.selected_setlist_id = Some("  sl-42  ".to_string());
+        custom.library_navigation.search_query = "a".repeat(250);
+        custom.library_navigation.library_sort = LibrarySortConfig {
+            field: LibrarySortField::Pages,
+            dir: SortDirection::Desc,
+        };
+        custom.library_navigation.library_filters.favorites = true;
+        custom.library_navigation.library_filters.tags = vec!["Bas".into(), "Bas".into(), "".into()];
+        custom.library_navigation.setlist_filters = SetlistFilters {
+            source: SetlistSourceFilter::Folder,
+            emptiness: SetlistEmptinessFilter::NonEmpty,
+        };
+        custom.library_navigation.setlist_item_sort = SetlistItemSortConfig {
+            field: SetlistItemSortField::Bpm,
+            dir: SortDirection::Desc,
+        };
+        custom.reader_preferences = ReaderPreferences {
+            zoom_scale: 9.5, // clamps to 4.0
+            half_page_mode: Some(true),
+        };
+        custom.annotation_preferences = AnnotationPreferences {
+            show_all_annotations: false,
+            active_layer_id: "   ".to_string(), // falls back to "default"
+            toolbar_collapsed: true,
+        };
+        custom.metronome_preferences = MetronomePreferences {
+            bpm: 999, // clamps to 240
+            time_signature: TimeSignature::SixEight,
+            audible: true,
+            volume: -0.5, // clamps to 0.0
+            collapsed: true,
+        };
+        custom.piano_preferences = PianoPreferences {
+            start_midi: 12, // clamps to 24
+            volume: 2.0,    // clamps to 1.0
+            hold: true,
+            collapsed: true,
+        };
+
+        let saved = db.save_settings(custom).unwrap();
+        assert_eq!(saved.library_navigation.selected_setlist_id.as_deref(), Some("sl-42"));
+        assert_eq!(saved.library_navigation.search_query.chars().count(), 200);
+        assert_eq!(saved.library_navigation.library_filters.tags, vec!["Bas"]);
+        assert_eq!(saved.reader_preferences.zoom_scale, 4.0);
+        assert_eq!(saved.reader_preferences.half_page_mode, Some(true));
+        assert!(!saved.annotation_preferences.show_all_annotations);
+        assert_eq!(saved.annotation_preferences.active_layer_id, "default");
+        assert!(saved.annotation_preferences.toolbar_collapsed);
+        assert_eq!(saved.metronome_preferences.bpm, 240);
+        assert_eq!(saved.metronome_preferences.time_signature, TimeSignature::SixEight);
+        assert!(saved.metronome_preferences.audible);
+        assert_eq!(saved.metronome_preferences.volume, 0.0);
+        assert_eq!(saved.piano_preferences.start_midi, 24);
+        assert_eq!(saved.piano_preferences.volume, 1.0);
+        assert!(saved.piano_preferences.hold);
+
+        let reloaded = db.get_settings().unwrap();
+        assert_eq!(reloaded, saved);
+
+        // Check exact camelCase JSON keys including snake_case non_empty
+        let json_val = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json_val["libraryNavigation"]["activeTab"], "setlists");
+        assert_eq!(json_val["libraryNavigation"]["setlistFilters"]["emptiness"], "non_empty");
+        assert_eq!(json_val["libraryNavigation"]["setlistItemSort"]["field"], "bpm");
+        assert_eq!(json_val["readerPreferences"]["zoomScale"], 4.0);
+        assert_eq!(json_val["annotationPreferences"]["toolbarCollapsed"], true);
+        assert_eq!(json_val["metronomePreferences"]["timeSignature"], "6/8");
+        assert_eq!(json_val["pianoPreferences"]["startMidi"], 24);
+
+        // 3. Tolerant recovery when legacy or malformed partial JSON is stored
+        db.conn
+            .execute(
+                "INSERT INTO settings (key, value_json) VALUES ('app_settings', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                params![
+                    r#"{
+                        "libraryNavigation": {
+                            "activeTab": "invalid_tab",
+                            "setlistItemSort": { "field": "bpm", "dir": "invalid" },
+                            "setlistFilters": { "source": "folder", "emptiness": "bogus" }
+                        },
+                        "readerPreferences": { "zoomScale": 0.2, "halfPageMode": "yes" },
+                        "metronomePreferences": { "bpm": 88.6, "timeSignature": "7/8", "audible": true },
+                        "pianoPreferences": { "startMidi": 48, "hold": true }
+                    }"#
+                ],
+            )
+            .unwrap();
+        let recovered = db.get_settings().unwrap();
+        assert_eq!(recovered.library_navigation.active_tab, LibraryTabMode::Scores);
+        assert_eq!(recovered.library_navigation.setlist_item_sort.field, SetlistItemSortField::Bpm);
+        assert_eq!(recovered.library_navigation.setlist_item_sort.dir, SortDirection::Asc);
+        assert_eq!(recovered.library_navigation.setlist_filters.source, SetlistSourceFilter::Folder);
+        assert_eq!(recovered.library_navigation.setlist_filters.emptiness, SetlistEmptinessFilter::All);
+        assert_eq!(recovered.reader_preferences.zoom_scale, 1.0);
+        assert_eq!(recovered.reader_preferences.half_page_mode, None);
+        assert_eq!(recovered.metronome_preferences.bpm, 89);
+        assert_eq!(recovered.metronome_preferences.time_signature, TimeSignature::FourFour);
+        assert!(recovered.metronome_preferences.audible);
+        assert_eq!(recovered.piano_preferences.start_midi, 48);
+        assert!(recovered.piano_preferences.hold);
     }
 }

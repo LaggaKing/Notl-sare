@@ -1,0 +1,75 @@
+.nl-tooltip-anchor {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+
+.nl-tooltip-anchor--full {
+  display: block;
+  width: 100%;
+}
+
+.nl-tooltip-anchor button:disabled {
+  pointer-events: none;
+}
+
+.nl-tooltip-anchor--disabled {
+  cursor: not-allowed;
+}
+
+.nl-tooltip-bubble {
+  position: fixed;
+  z-index: 140;
+  pointer-events: none;
+  max-width: min(280px, calc(100vw - 16px));
+  padding: 8px 11px;
+  background-color: var(--bg-hud);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+  line-height: 1.38;
+  box-shadow: var(--popover-shadow);
+  word-wrap: break-word;
+  animation: nl-tooltip-fade-in 100ms ease-out forwards;
+}
+
+.nl-tooltip-content {
+  margin: 0;
+}
+
+.nl-tooltip-disabled-reason {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--accent);
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+
+@keyframes nl-tooltip-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.nl-tooltip-bubble--bottom {
+  animation-name: nl-tooltip-fade-in-bottom;
+}
+
+@keyframes nl-tooltip-fade-in-bottom {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

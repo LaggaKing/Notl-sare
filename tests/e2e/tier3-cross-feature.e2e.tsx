@@ -172,7 +172,8 @@ function assertHudHasNoScrollButton(container: HTMLElement): void {
   expect(hud).not.toBeNull();
   const buttons = Array.from(hud!.querySelectorAll('button'));
   for (const btn of buttons) {
-    const label = `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''} ${btn.getAttribute('title') ?? ''}`;
+    const tooltip = btn.getAttribute('data-tooltip') ?? btn.closest('[data-tooltip]')?.getAttribute('data-tooltip') ?? btn.getAttribute('title') ?? '';
+    const label = `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''} ${tooltip}`;
     expect(label).not.toMatch(/skroll|scroll|läsläge|reading mode|sida för sida|page by page/i);
   }
 }
@@ -206,7 +207,8 @@ function findFolderPlaylistButton(container: HTMLElement): HTMLButtonElement | n
   const buttons = Array.from(scope.querySelectorAll('button')) as HTMLButtonElement[];
   return (
     buttons.find((btn) => {
-      const text = `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''} ${btn.getAttribute('title') ?? ''}`;
+      const tooltip = btn.getAttribute('data-tooltip') ?? btn.closest('[data-tooltip]')?.getAttribute('data-tooltip') ?? btn.getAttribute('title') ?? '';
+      const text = `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''} ${tooltip}`;
       return (
         /från mapp|spellista från mapp|skapa från mapp|importera mapp|välj mapp|from folder|mapp|folder/i.test(
           text,
@@ -222,7 +224,8 @@ function findSyncFolderButton(container: HTMLElement): HTMLButtonElement | null 
   const buttons = Array.from(detail.querySelectorAll('button')) as HTMLButtonElement[];
   return (
     buttons.find((btn) => {
-      const text = `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''} ${btn.getAttribute('title') ?? ''}`;
+      const tooltip = btn.getAttribute('data-tooltip') ?? btn.closest('[data-tooltip]')?.getAttribute('data-tooltip') ?? btn.getAttribute('title') ?? '';
+      const text = `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''} ${tooltip}`;
       return /synka mapp|sync folder/i.test(text);
     }) ?? null
   );
@@ -363,9 +366,9 @@ describe('Tier 3 — Pairwise Cross-Feature Combinatorial Tests (F1–F11)', () 
     // Return to library and reopen
     singleFingerTap(stage, { x: 400, y: 500 });
     await waitFor(() => {
-      expect(screen.getByLabelText('Bibliotek')).toBeTruthy();
+      expect(screen.getByLabelText('Tillbaka')).toBeTruthy();
     });
-    fireEvent.click(screen.getByLabelText('Bibliotek'));
+    fireEvent.click(screen.getByLabelText('Tillbaka'));
 
     await waitFor(() => {
       expect(container.querySelector('.library-header')).not.toBeNull();
@@ -793,8 +796,11 @@ describe('Tier 3 — Pairwise Cross-Feature Combinatorial Tests (F1–F11)', () 
         expect(cards.length).toBe(3);
         const cardText = cards.map((c) => c.textContent ?? '').join(' ');
         expect(cardText).toMatch(/Dryckesvisor/i);
-        const tooltipCarrier = cards[0].querySelector('[title*="Dryckesvisor"]');
+        const tooltipCarrier = cards[0].querySelector('[data-tooltip*="Dryckesvisor"], [title*="Dryckesvisor"]');
         expect(tooltipCarrier).not.toBeNull();
+        fireEvent.mouseEnter(tooltipCarrier!);
+        expect(screen.getByRole('tooltip').textContent).toMatch(/Dryckesvisor/i);
+        fireEvent.mouseLeave(tooltipCarrier!);
       },
       { timeout: 500 },
     );
@@ -872,7 +878,7 @@ describe('Tier 3 — Pairwise Cross-Feature Combinatorial Tests (F1–F11)', () 
     fireEvent.click(screen.getByText('Spara tempo'));
 
     // Return to library & Spellistor
-    fireEvent.click(screen.getByLabelText('Bibliotek'));
+    fireEvent.click(screen.getByLabelText('Tillbaka'));
     await waitFor(() => expect(container.querySelector('.library-header')).not.toBeNull());
     fireEvent.click(screen.getByRole('tab', { name: /Spellistor/i }));
 
@@ -975,8 +981,8 @@ describe('Tier 3 — Pairwise Cross-Feature Combinatorial Tests (F1–F11)', () 
     singleFingerDraw(gladAnnRoot, [{ x: 100, y: 120 }, { x: 240, y: 140 }]);
     fireEvent.click(screen.getByText('Klar'));
 
-    await waitFor(() => expect(screen.getByLabelText('Bibliotek')).toBeTruthy());
-    fireEvent.click(screen.getByLabelText('Bibliotek'));
+    await waitFor(() => expect(screen.getByLabelText('Tillbaka')).toBeTruthy());
+    fireEvent.click(screen.getByLabelText('Tillbaka'));
     await waitFor(() => expect(container.querySelector('.library-header')).not.toBeNull());
 
     // Part B: Search by 2025-12 folder and annotate 2025-12 Psalm 24 (leave 2026-12 Psalm 24 unannotated)
@@ -999,8 +1005,8 @@ describe('Tier 3 — Pairwise Cross-Feature Combinatorial Tests (F1–F11)', () 
     singleFingerDraw(psalmAnnRoot, [{ x: 110, y: 150 }, { x: 260, y: 170 }]);
     fireEvent.click(screen.getByText('Klar'));
 
-    await waitFor(() => expect(screen.getByLabelText('Bibliotek')).toBeTruthy());
-    fireEvent.click(screen.getByLabelText('Bibliotek'));
+    await waitFor(() => expect(screen.getByLabelText('Tillbaka')).toBeTruthy());
+    fireEvent.click(screen.getByLabelText('Tillbaka'));
     await waitFor(() => expect(container.querySelector('.library-header')).not.toBeNull());
 
     // Part B: Create & sync folder playlists for 2025-12 julkonsert & 2026-12 julkonsert

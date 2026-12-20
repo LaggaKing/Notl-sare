@@ -297,6 +297,74 @@ export function createDefaultAnnotationToolState(): AnnotationToolState {
   return { ...DEFAULT_ANNOTATION_TOOL_STATE };
 }
 
+export interface ReaderPreferences {
+  zoomScale: number;
+  halfPageMode: boolean | null;
+}
+
+export const DEFAULT_READER_PREFERENCES: ReaderPreferences = {
+  zoomScale: 1,
+  halfPageMode: null,
+};
+
+export function createDefaultReaderPreferences(): ReaderPreferences {
+  return { ...DEFAULT_READER_PREFERENCES };
+}
+
+export interface AnnotationPreferences {
+  showAllAnnotations: boolean;
+  activeLayerId: string;
+  toolbarCollapsed: boolean;
+}
+
+export const DEFAULT_ANNOTATION_PREFERENCES: AnnotationPreferences = {
+  showAllAnnotations: true,
+  activeLayerId: 'default',
+  toolbarCollapsed: false,
+};
+
+export function createDefaultAnnotationPreferences(): AnnotationPreferences {
+  return { ...DEFAULT_ANNOTATION_PREFERENCES };
+}
+
+export interface MetronomePreferences {
+  bpm: number;
+  timeSignature: TimeSignature;
+  audible: boolean;
+  volume: number;
+  collapsed: boolean;
+}
+
+export const DEFAULT_METRONOME_PREFERENCES: MetronomePreferences = {
+  bpm: 100,
+  timeSignature: '4/4',
+  audible: false,
+  volume: 0.7,
+  collapsed: false,
+};
+
+export function createDefaultMetronomePreferences(): MetronomePreferences {
+  return { ...DEFAULT_METRONOME_PREFERENCES };
+}
+
+export interface PianoPreferences {
+  startMidi: number;
+  volume: number;
+  hold: boolean;
+  collapsed: boolean;
+}
+
+export const DEFAULT_PIANO_PREFERENCES: PianoPreferences = {
+  startMidi: 36,
+  volume: 0.75,
+  hold: false,
+  collapsed: false,
+};
+
+export function createDefaultPianoPreferences(): PianoPreferences {
+  return { ...DEFAULT_PIANO_PREFERENCES };
+}
+
 export interface AppSettings {
   language: AppLanguage;
   noteNaming: NoteNaming;
@@ -314,6 +382,11 @@ export interface AppSettings {
   twoFingerGesturesEnabled: boolean;
   annotationToolbarDock: AnnotationToolbarDock;
   annotationToolState: AnnotationToolState;
+  libraryNavigation: LibraryNavigationState;
+  readerPreferences: ReaderPreferences;
+  annotationPreferences: AnnotationPreferences;
+  metronomePreferences: MetronomePreferences;
+  pianoPreferences: PianoPreferences;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -332,6 +405,11 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   twoFingerGesturesEnabled: true,
   annotationToolbarDock: 'top',
   annotationToolState: createDefaultAnnotationToolState(),
+  libraryNavigation: createDefaultLibraryNavigationState(),
+  readerPreferences: createDefaultReaderPreferences(),
+  annotationPreferences: createDefaultAnnotationPreferences(),
+  metronomePreferences: createDefaultMetronomePreferences(),
+  pianoPreferences: createDefaultPianoPreferences(),
 };
 
 export interface ScoreFilter {
@@ -521,5 +599,82 @@ export interface IpcContractMap {
   [IPC_COMMANDS.SET_WAKE_LOCK]: {
     args: { enabled: boolean };
     result: boolean;
+  };
+}
+
+export type SortDirection = 'asc' | 'desc';
+
+export type LibraryTabMode = 'scores' | 'setlists';
+
+export type LibrarySortField = 'title' | 'recent' | 'pages' | 'bpm';
+
+export type SetlistSortField = 'name' | 'created' | 'count';
+
+export type SetlistItemSortField =
+  | 'position'
+  | 'title'
+  | 'recent'
+  | 'pages'
+  | 'bpm';
+
+export interface LibraryScoreFilters {
+  favorites: boolean;
+  recent: boolean;
+  hasPitch: boolean;
+  hasBpm: boolean;
+  tags: string[];
+  folders: string[];
+}
+
+export interface SetlistFilters {
+  source: 'all' | 'folder' | 'manual';
+  emptiness: 'all' | 'non_empty' | 'empty';
+}
+
+export interface SetlistItemFilters {
+  favorites: boolean;
+  hasPitch: boolean;
+  hasBpm: boolean;
+  tags: string[];
+}
+
+export interface LibraryNavigationState {
+  activeTab: LibraryTabMode;
+  selectedSetlistId: string | null;
+  searchQuery: string;
+  librarySort: { field: LibrarySortField; dir: SortDirection };
+  libraryFilters: LibraryScoreFilters;
+  setlistSort: { field: SetlistSortField; dir: SortDirection };
+  setlistFilters: SetlistFilters;
+  setlistItemSort: { field: SetlistItemSortField; dir: SortDirection };
+  setlistItemFilters: SetlistItemFilters;
+}
+
+export function createDefaultLibraryNavigationState(): LibraryNavigationState {
+  return {
+    activeTab: 'scores',
+    selectedSetlistId: null,
+    searchQuery: '',
+    librarySort: { field: 'title', dir: 'asc' },
+    libraryFilters: {
+      favorites: false,
+      recent: false,
+      hasPitch: false,
+      hasBpm: false,
+      tags: [],
+      folders: [],
+    },
+    setlistSort: { field: 'name', dir: 'asc' },
+    setlistFilters: {
+      source: 'all',
+      emptiness: 'all',
+    },
+    setlistItemSort: { field: 'position', dir: 'asc' },
+    setlistItemFilters: {
+      favorites: false,
+      hasPitch: false,
+      hasBpm: false,
+      tags: [],
+    },
   };
 }

@@ -131,7 +131,8 @@ function findFolderPlaylistButton(container: HTMLElement): HTMLButtonElement | n
   const buttons = Array.from(scope.querySelectorAll('button')) as HTMLButtonElement[];
   return (
     buttons.find((btn) => {
-      const text = `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''} ${btn.getAttribute('title') ?? ''}`;
+      const tooltip = btn.getAttribute('data-tooltip') ?? btn.closest('[data-tooltip]')?.getAttribute('data-tooltip') ?? btn.getAttribute('title') ?? '';
+      const text = `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''} ${tooltip}`;
       return (
         /från mapp|spellista från mapp|skapa från mapp|importera mapp|välj mapp|from folder|mapp|folder/i.test(
           text,
@@ -408,8 +409,8 @@ describe('Tier 4 — Real-World @Sönerna Musician & Choir Workflow Scenarios', 
       twoFingerTripleTap(p2Canvas!);
     });
     singleFingerTap(stage, { x: 400, y: 500 });
-    await waitFor(() => expect(screen.getByLabelText('Bibliotek')).toBeTruthy());
-    fireEvent.click(screen.getByLabelText('Bibliotek'));
+    await waitFor(() => expect(screen.getByLabelText('Tillbaka')).toBeTruthy());
+    fireEvent.click(screen.getByLabelText('Tillbaka'));
     await waitFor(() => expect(container.querySelector('.library-header')).not.toBeNull());
 
     await openScoreByTitle(container, 'Jul, jul, strålande jul');
@@ -516,7 +517,7 @@ describe('Tier 4 — Real-World @Sönerna Musician & Choir Workflow Scenarios', 
     await waitFor(() => expect(screen.getByText('Sida 3 av 4')).toBeTruthy());
 
     // Back to library & verify lastPage = 3 persisted and resumes on page 3
-    fireEvent.click(screen.getByLabelText('Bibliotek'));
+    fireEvent.click(screen.getByLabelText('Tillbaka'));
     await waitFor(() => expect(container.querySelector('.library-header')).not.toBeNull());
     expect(ipc.getState().scores[0].lastPage).toBe(3);
 

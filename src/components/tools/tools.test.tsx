@@ -154,4 +154,195 @@ describe('MetronomeOverlay & PianoOverlay UI', () => {
     expect(tapBtn.className).toContain('is-tapped');
     metroEngine.dispose();
   });
+
+  it('renders unified [role="tooltip"] without native title attributes on MetronomeOverlay and PianoOverlay', () => {
+    const metroEngine = new MetronomeEngine();
+    const pEngine = new PianoEngine();
+
+    const { container } = render(
+      <div>
+        <MetronomeOverlay language="sv" onClose={() => {}} engine={metroEngine} />
+        <PianoOverlay
+          language="sv"
+          noteNaming="auto"
+          savedPitch={{ midiNotes: [47], label: 'H2' }}
+          onClose={() => {}}
+          engine={pEngine}
+        />
+      </div>,
+    );
+
+    expect(container.querySelectorAll('[title]')).toHaveLength(0);
+
+    const decBpmBtn = screen.getByLabelText('Minska tempo');
+    fireEvent.mouseEnter(decBpmBtn.parentElement!);
+    expect(screen.getByRole('tooltip').textContent).toBe('Minska tempo');
+    fireEvent.mouseLeave(decBpmBtn.parentElement!);
+
+    const pitchPill = container.querySelector('.nl-pitch-readout-pill')!;
+    fireEvent.mouseEnter(pitchPill.parentElement!);
+    expect(screen.getByRole('tooltip').textContent).toBe('Vald ton');
+    fireEvent.mouseLeave(pitchPill.parentElement!);
+
+    metroEngine.dispose();
+    pEngine.dispose();
+  });
+
+  it('hydrates MetronomeOverlay preferences fallback when score BPM/sig are null and persists changes without clobbering audible', () => {
+    const engine = new MetronomeEngine();
+    const onPrefsChange = vi.fn();
+
+    const { rerender } = render(
+      <MetronomeOverlay
+        language="sv"
+        initialBpm={null}
+        initialTimeSignature={null}
+        isOpen={true}
+        engine={engine}
+        preferences={{
+          bpm: 132,
+          timeSignature: '3/4',
+          audible: true,
+          volume: 0.45,
+          collapsed: false,
+        }}
+        onPreferencesChange={onPrefsChange}
+      />,
+    );
+
+    expect(screen.getByText('132')).toBeTruthy();
+    expect(screen.getByText('Ljud på')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '3/4' }).getAttribute('aria-pressed')).toBe('true');
+    expect((screen.getByLabelText('Volym') as HTMLInputElement).value).toBe('0.45');
+    // Hydration must not emit spurious preference updates
+    expect(onPrefsChange).not.toHaveBeenCalled();
+
+    // Switching to a score WITH savedBpm/savedTimeSignature overrides fallback cleanly
+    rerender(
+      <MetronomeOverlay
+        language="sv"
+        initialBpm={76}
+        initialTimeSignature="6/8"
+        isOpen={true}
+        engine={engine}
+        preferences={{
+          bpm: 132,
+          timeSignature: '3/4',
+          audible: true,
+          volume: 0.45,
+          collapsed: false,
+        }}
+        onPreferencesChange={onPrefsChange}
+      />,
+    );
+    expect(screen.getByText('76')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '6/8' }).getAttribute('aria-pressed')).toBe('true');
+    expect(onPrefsChange).not.toHaveBeenCalled();
+
+    // Closing overlay stops engine without clobbering audible
+    rerender(
+      <MetronomeOverlay
+        language="sv"
+        initialBpm={76}
+        initialTimeSignature="6/8"
+        isOpen={false}
+        engine={engine}
+        preferences={{
+          bpm: 132,
+          timeSignature: '3/4',
+          audible: true,
+          volume: 0.45,
+          collapsed: false,
+        }}
+        onPreferencesChange={onPrefsChange}
+      />,
+    );
+    expect(engine.getSnapshot().audible).toBe(true);
+    expect(onPrefsChange).not.toHaveBeenCalled();
+
+    // Reopening on a score without BPM restores fallback and audible=true
+    rerender(
+      <MetronomeOverlay
+        language="sv"
+        initialBpm={null}
+        initialTimeSignature={null}
+        isOpen={true}
+        engine={engine}
+        preferences={{
+          bpm: 132,
+          timeSignature: '3/4',
+          audible: true,
+          volume: 0.45,
+          collapsed: false,
+        }}
+        onPreferencesChange={onPrefsChange}
+      />,
+    );
+    expect(screen.getByText('132')).toBeTruthy();
+    expect(screen.getByText('Ljud på')).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText('Öka tempo'));
+    expect(onPrefsChange).toHaveBeenCalledWith({ bpm: 133 });
+    fireEvent.click(screen.getByLabelText('Minimera'));
+    expect(onPrefsChange).toHaveBeenCalledWith({ collapsed: true });
+
+    engine.dispose();
+  });
+
+  it('hydrates PianoOverlay preferences and stops notes on close/unmount without clobbering persisted hold', () => {
+    const engine = new PianoEngine();
+    const onPrefsChange = vi.fn();
+
+    const { rerender, unmount } = render(
+      <PianoOverlay
+        language="sv"
+        noteNaming="auto"
+        isOpen={true}
+        engine={engine}
+        preferences={{
+          startMidi: 48,
+          volume: 0.4,
+          hold: true,
+          collapsed: false,
+        }}
+        onPreferencesChange={onPrefsChange}
+      />,
+    );
+
+    expect(screen.getByText('C3 – G4')).toBeTruthy();
+    expect(screen.getByText('Håll ton / Ackord').closest('button')!.getAttribute('aria-pressed')).toBe('true');
+    expect((screen.getByLabelText('Volym') as HTMLInputElement).value).toBe('0.4');
+    expect(onPrefsChange).not.toHaveBeenCalled();
+
+    // Play a held key, then close overlay -> active notes silenced, hold stays true!
+    const c3Key = screen.getByLabelText('C3');
+    fireEvent.pointerDown(c3Key, { pointerId: 1 });
+    fireEvent.pointerUp(c3Key, { pointerId: 1 });
+    expect(engine.getActiveNotes()).toEqual([48]);
+
+    rerender(
+      <PianoOverlay
+        language="sv"
+        noteNaming="auto"
+        isOpen={false}
+        engine={engine}
+        preferences={{
+          startMidi: 48,
+          volume: 0.4,
+          hold: true,
+          collapsed: false,
+        }}
+        onPreferencesChange={onPrefsChange}
+      />,
+    );
+    expect(engine.getActiveNotes()).toEqual([]);
+    expect(engine.getHold()).toBe(true);
+    expect(onPrefsChange).not.toHaveBeenCalled();
+
+    unmount();
+    expect(engine.getHold()).toBe(true);
+    expect(onPrefsChange).not.toHaveBeenCalled();
+
+    engine.dispose();
+  });
 });

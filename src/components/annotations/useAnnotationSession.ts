@@ -17,6 +17,10 @@ export interface UseAnnotationSessionOptions {
   restoreEpoch?: number;
   toolState?: AnnotationToolState;
   onToolStateChange?: (next: AnnotationToolState) => void;
+  activeLayerId?: string;
+  onActiveLayerIdChange?: (layerId: string) => void;
+  showAllAnnotations?: boolean;
+  onShowAllAnnotationsChange?: (visible: boolean) => void;
 }
 
 export interface AnnotationSession {
@@ -48,6 +52,10 @@ export function useAnnotationSession({
   restoreEpoch = 0,
   toolState: controlledToolState,
   onToolStateChange,
+  activeLayerId: controlledActiveLayerId,
+  onActiveLayerIdChange,
+  showAllAnnotations: controlledShowAllAnnotations,
+  onShowAllAnnotationsChange,
 }: UseAnnotationSessionOptions): AnnotationSession {
   const t = getAnnotationTranslations(language);
   const defaultLayerName = getTranslations(language).annotations.defaultLayerName;
@@ -63,8 +71,31 @@ export function useAnnotationSession({
     },
     [controlledToolState, onToolStateChange]
   );
-  const [activeLayerId, setActiveLayerId] = useState<string>('default');
-  const [showAllAnnotations, setShowAllAnnotations] = useState<boolean>(true);
+  const [uncontrolledActiveLayerId, setUncontrolledActiveLayerId] =
+    useState<string>('default');
+  const activeLayerId = controlledActiveLayerId ?? uncontrolledActiveLayerId;
+  const setActiveLayerId = useCallback(
+    (layerId: string) => {
+      if (controlledActiveLayerId === undefined) {
+        setUncontrolledActiveLayerId(layerId);
+      }
+      onActiveLayerIdChange?.(layerId);
+    },
+    [controlledActiveLayerId, onActiveLayerIdChange]
+  );
+  const [uncontrolledShowAllAnnotations, setUncontrolledShowAllAnnotations] =
+    useState<boolean>(true);
+  const showAllAnnotations =
+    controlledShowAllAnnotations ?? uncontrolledShowAllAnnotations;
+  const setShowAllAnnotations = useCallback(
+    (visible: boolean) => {
+      if (controlledShowAllAnnotations === undefined) {
+        setUncontrolledShowAllAnnotations(visible);
+      }
+      onShowAllAnnotationsChange?.(visible);
+    },
+    [controlledShowAllAnnotations, onShowAllAnnotationsChange]
+  );
   const [past, setPast] = useState<PageAnnotations[]>([]);
   const [future, setFuture] = useState<PageAnnotations[]>([]);
 
@@ -151,7 +182,7 @@ export function useAnnotationSession({
         updatedAt: new Date().toISOString(),
       });
     },
-    [layers, normalizedAnnotations, pushNext, t.layers.newLayerPrefix]
+    [layers, normalizedAnnotations, pushNext, setActiveLayerId, t.layers.newLayerPrefix]
   );
 
   const toggleLayerVisibility = useCallback(
@@ -199,7 +230,7 @@ export function useAnnotationSession({
         updatedAt: new Date().toISOString(),
       });
     },
-    [layers, normalizedAnnotations, effectiveActiveLayerId, pushNext]
+    [layers, normalizedAnnotations, effectiveActiveLayerId, pushNext, setActiveLayerId]
   );
 
   const clearPage = useCallback(() => {
@@ -212,8 +243,8 @@ export function useAnnotationSession({
   }, [normalizedAnnotations, pushNext]);
 
   const toggleShowAllAnnotations = useCallback(() => {
-    setShowAllAnnotations((prev) => !prev);
-  }, []);
+    setShowAllAnnotations(!showAllAnnotations);
+  }, [setShowAllAnnotations, showAllAnnotations]);
 
   return {
     normalizedAnnotations,

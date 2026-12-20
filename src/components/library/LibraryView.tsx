@@ -15,14 +15,25 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type {
-  AppSettings,
-  LibraryFolder,
-  ScoreMetadataPatch,
-  ScoreRecord,
-  Setlist,
+import {
+  createDefaultLibraryNavigationState,
+  type AppSettings,
+  type LibraryFolder,
+  type LibraryNavigationState,
+  type LibrarySortField,
+  type ScoreMetadataPatch,
+  type ScoreRecord,
+  type Setlist,
 } from '../../types';
 import { formatMessage, formatPitchLabel, useI18n } from '../../i18n';
+import { Tooltip } from '../common';
+import {
+  compareNullableNumber,
+  parseNullableTimestamp,
+  SortFilterControls,
+  type FilterSection,
+  type SortOption,
+} from './SortFilterControls';
 import { SetlistView } from './SetlistView';
 import './library.css';
 
@@ -194,6 +205,11 @@ export interface LibraryViewProps {
   onSetlistsChange: (nextSetlists: Setlist[]) => void;
   onScoresRefresh?: () => void | Promise<void>;
   onOpenSettings: () => void;
+  hasLoadedLibraryData?: boolean;
+  navigationState?: LibraryNavigationState;
+  onNavigationStateChange?: (
+    updater: (prev: LibraryNavigationState) => LibraryNavigationState,
+  ) => void;
 }
 
 export function LibraryView({
@@ -215,12 +231,18 @@ export function LibraryView({
   onSetlistsChange,
   onScoresRefresh,
   onOpenSettings,
+  hasLoadedLibraryData,
+  navigationState,
+  onNavigationStateChange,
 }: LibraryViewProps) {
   const { language, t } = useI18n();
-  const [activeTab, setActiveTab] = useState<LibraryTabMode>('scores');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [filterMode, setFilterMode] = useState<LibraryFilterMode>('all');
-  const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [internalNavState, setInternalNavState] = useState<LibraryNavigationState>(
+    () => createDefaultLibraryNavigationState(),
+  );
+  const navState = navigationState ?? internalNavState;
+  const updateNavState = onNavigationStateChange ?? setInternalNavState;
+
+  const { activeTab, searchQuery, librarySort, libraryFilters } = navState;
   const [foldersOpen, setFoldersOpen] = useState(false);
 
   // Tag & title editor modal state
@@ -278,10 +300,15 @@ export function LibraryView({
         counts.set(tag, (counts.get(tag) ?? 0) + 1);
       }
     }
+    for (const selectedTag of libraryFilters.tags) {
+      if (!counts.has(selectedTag)) {
+        counts.set(selectedTag, 0);
+      }
+    }
     return Array.from(counts.entries())
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], language))
       .map(([tag]) => tag);
-  }, [scores, language]);
+  }, [scores, libraryFilters.tags, language]);
 
   const folderInfoByScoreId = useMemo(() => {
     const map = new Map<
@@ -310,15 +337,50 @@ export function LibraryView({
     return map;
   }, [scores, folders]);
 
+  const allRelativeFolders = useMemo(() => {
+    const folderSet = new Set<string>();
+    for (const info of folderInfoByScoreId.values()) {
+      if (info.relativeFolder) {
+        folderSet.add(info.relativeFolder);
+      }
+    }
+    for (const selectedFolder of libraryFilters.folders) {
+      folderSet.add(selectedFolder);
+    }
+    return Array.from(folderSet).sort((a, b) =>
+      a.localeCompare(b, language, { sensitivity: 'base' }),
+    );
+  }, [folderInfoByScoreId, libraryFilters.folders, language]);
+
   const filteredScores = useMemo(() => {
     const q = searchQuery.trim().normalize('NFC').toLowerCase();
     const qFolder = q.replace(/[\\/]+/g, '/');
-    let list = scores.filter((score) => {
-      if (filterMode === 'favorites' && !score.favorite) return false;
-      if (filterMode === 'recent' && !score.lastOpenedAt) return false;
-      if (activeTag && !score.tags.includes(activeTag)) return false;
+    const list = scores.filter((score) => {
+      if (libraryFilters.favorites && !score.favorite) return false;
+      if (libraryFilters.recent && score.lastOpenedAt === null) return false;
+      if (
+        libraryFilters.hasPitch &&
+        !(score.savedPitch && score.savedPitch.midiNotes.length > 0)
+      ) {
+        return false;
+      }
+      if (libraryFilters.hasBpm && score.savedBpm === null) return false;
+      if (
+        libraryFilters.tags.length > 0 &&
+        !score.tags.some((tag) => libraryFilters.tags.includes(tag))
+      ) {
+        return false;
+      }
+      const folderInfo = folderInfoByScoreId.get(score.id);
+      if (
+        libraryFilters.folders.length > 0 &&
+        (!folderInfo?.relativeFolder ||
+          !libraryFilters.folders.includes(folderInfo.relativeFolder))
+      ) {
+        return false;
+      }
       if (!q) return true;
-      const folderSearch = folderInfoByScoreId.get(score.id)?.searchFolderNorm ?? '';
+      const folderSearch = folderInfo?.searchFolderNorm ?? '';
       return (
         score.title.normalize('NFC').toLowerCase().includes(q) ||
         score.filename.normalize('NFC').toLowerCase().includes(q) ||
@@ -327,25 +389,160 @@ export function LibraryView({
       );
     });
 
-    if (filterMode === 'recent') {
-      list = [...list].sort((a, b) => {
-        const ta = a.lastOpenedAt ? Date.parse(a.lastOpenedAt) : 0;
-        const tb = b.lastOpenedAt ? Date.parse(b.lastOpenedAt) : 0;
-        return tb - ta;
-      });
-    } else {
-      list = [...list].sort((a, b) =>
-        a.title.localeCompare(b.title, language, { sensitivity: 'base' }),
-      );
-    }
-    return list;
+    return [...list].sort((a, b) => {
+      let cmp = 0;
+      switch (librarySort.field) {
+        case 'recent': {
+          cmp = compareNullableNumber(
+            parseNullableTimestamp(a.lastOpenedAt),
+            parseNullableTimestamp(b.lastOpenedAt),
+            librarySort.dir,
+          );
+          break;
+        }
+        case 'pages': {
+          const pagesA = a.pageCount || 1;
+          const pagesB = b.pageCount || 1;
+          cmp =
+            librarySort.dir === 'asc' ? pagesA - pagesB : pagesB - pagesA;
+          break;
+        }
+        case 'bpm': {
+          cmp = compareNullableNumber(a.savedBpm, b.savedBpm, librarySort.dir);
+          break;
+        }
+        case 'title':
+        default: {
+          const titleCmp = a.title.localeCompare(b.title, language, {
+            sensitivity: 'base',
+          });
+          cmp = librarySort.dir === 'asc' ? titleCmp : -titleCmp;
+          break;
+        }
+      }
+      if (cmp !== 0) return cmp;
+      return a.title.localeCompare(b.title, language, { sensitivity: 'base' });
+    });
   }, [
     scores,
     searchQuery,
-    filterMode,
-    activeTag,
+    libraryFilters,
+    librarySort,
     language,
     folderInfoByScoreId,
+  ]);
+
+  const sortOptions: SortOption<LibrarySortField>[] = useMemo(
+    () => [
+      { field: 'title', label: t.library.sortFilter.sortTitle, defaultDir: 'asc' },
+      { field: 'recent', label: t.library.sortFilter.sortRecent, defaultDir: 'desc' },
+      { field: 'pages', label: t.library.sortFilter.sortPages, defaultDir: 'asc' },
+      { field: 'bpm', label: t.library.sortFilter.sortBpm, defaultDir: 'asc' },
+    ],
+    [t.library.sortFilter],
+  );
+
+  const activeFilterCount =
+    (libraryFilters.favorites ? 1 : 0) +
+    (libraryFilters.recent ? 1 : 0) +
+    (libraryFilters.hasPitch ? 1 : 0) +
+    (libraryFilters.hasBpm ? 1 : 0) +
+    libraryFilters.tags.length +
+    libraryFilters.folders.length;
+
+  const filterSections: FilterSection[] = useMemo(() => {
+    const toggleBoolean = (
+      key: 'favorites' | 'recent' | 'hasPitch' | 'hasBpm',
+    ) => {
+      updateNavState((prev) => ({
+        ...prev,
+        libraryFilters: {
+          ...prev.libraryFilters,
+          [key]: !prev.libraryFilters[key],
+        },
+      }));
+    };
+
+    const toggleArrayValue = (key: 'tags' | 'folders', value: string) => {
+      updateNavState((prev) => {
+        const current = prev.libraryFilters[key];
+        const next = current.includes(value)
+          ? current.filter((item) => item !== value)
+          : [...current, value];
+        return {
+          ...prev,
+          libraryFilters: {
+            ...prev.libraryFilters,
+            [key]: next,
+          },
+        };
+      });
+    };
+
+    return [
+      {
+        id: 'status',
+        title: t.library.sortFilter.filterSectionStatus,
+        items: [
+          {
+            kind: 'toggle',
+            id: 'favorites',
+            label: t.library.sortFilter.filterFavorites,
+            checked: libraryFilters.favorites,
+            onToggle: () => toggleBoolean('favorites'),
+          },
+          {
+            kind: 'toggle',
+            id: 'recent',
+            label: t.library.sortFilter.filterRecent,
+            checked: libraryFilters.recent,
+            onToggle: () => toggleBoolean('recent'),
+          },
+          {
+            kind: 'toggle',
+            id: 'hasPitch',
+            label: t.library.sortFilter.filterHasPitch,
+            checked: libraryFilters.hasPitch,
+            onToggle: () => toggleBoolean('hasPitch'),
+          },
+          {
+            kind: 'toggle',
+            id: 'hasBpm',
+            label: t.library.sortFilter.filterHasBpm,
+            checked: libraryFilters.hasBpm,
+            onToggle: () => toggleBoolean('hasBpm'),
+          },
+        ],
+      },
+      {
+        id: 'tags',
+        title: t.library.sortFilter.filterSectionTags,
+        items: allTags.map((tag) => ({
+          kind: 'toggle' as const,
+          id: `tag:${tag}`,
+          label: tag,
+          checked: libraryFilters.tags.includes(tag),
+          onToggle: () => toggleArrayValue('tags', tag),
+        })),
+      },
+      {
+        id: 'folders',
+        title: t.library.sortFilter.filterSectionFolders,
+        items: allRelativeFolders.map((folder) => ({
+          kind: 'toggle' as const,
+          id: `folder:${folder}`,
+          label: folder,
+          checked: libraryFilters.folders.includes(folder),
+          onToggle: () => toggleArrayValue('folders', folder),
+        })),
+      },
+    ];
+  }, [
+    t.library.sortFilter,
+    libraryFilters,
+    allTags,
+    allRelativeFolders,
+    updateNavState,
   ]);
 
   function openTagEditor(score: ScoreRecord) {
@@ -412,7 +609,9 @@ export function LibraryView({
               role="tab"
               aria-selected={activeTab === 'scores'}
               className={`library-tab-btn ${activeTab === 'scores' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('scores')}
+              onClick={() =>
+                updateNavState((prev) => ({ ...prev, activeTab: 'scores' }))
+              }
             >
               {t.library.title} ({scores.length})
             </button>
@@ -421,7 +620,9 @@ export function LibraryView({
               role="tab"
               aria-selected={activeTab === 'setlists'}
               className={`library-tab-btn ${activeTab === 'setlists' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('setlists')}
+              onClick={() =>
+                updateNavState((prev) => ({ ...prev, activeTab: 'setlists' }))
+              }
             >
               <ListMusic size={17} />
               <span>
@@ -468,15 +669,16 @@ export function LibraryView({
             <RefreshCw size={18} className={isScanning ? 'spin-icon' : ''} />
             <span>{isScanning ? t.library.scanning : t.library.refresh}</span>
           </button>
-          <button
-            type="button"
-            className="lib-btn lib-btn-icon"
-            onClick={onOpenSettings}
-            aria-label={t.library.settings}
-            title={t.library.settings}
-          >
-            <Settings size={20} />
-          </button>
+          <Tooltip content={t.library.settings}>
+            <button
+              type="button"
+              className="lib-btn lib-btn-icon"
+              onClick={onOpenSettings}
+              aria-label={t.library.settings}
+            >
+              <Settings size={20} />
+            </button>
+          </Tooltip>
         </div>
       </header>
 
@@ -484,14 +686,16 @@ export function LibraryView({
         <div className="library-status-banner" role="status">
           <span>{statusMessage}</span>
           {onDismissStatus && (
-            <button
-              type="button"
-              className="lib-btn lib-btn-icon"
-              onClick={onDismissStatus}
-              aria-label={t.common.close}
-            >
-              <X size={16} />
-            </button>
+            <Tooltip content={t.common.close}>
+              <button
+                type="button"
+                className="lib-btn lib-btn-icon"
+                onClick={onDismissStatus}
+                aria-label={t.common.close}
+              >
+                <X size={16} />
+              </button>
+            </Tooltip>
           )}
         </div>
       )}
@@ -502,9 +706,30 @@ export function LibraryView({
             setlists={setlists}
             scores={scores}
             settings={settings}
+            hasLoadedSetlists={hasLoadedLibraryData}
             onSetlistsChange={onSetlistsChange}
             onOpenSetlist={onOpenSetlist}
             onScoresRefresh={onScoresRefresh}
+            selectedSetlistId={navState.selectedSetlistId}
+            onSelectedSetlistIdChange={(id) =>
+              updateNavState((prev) => ({ ...prev, selectedSetlistId: id }))
+            }
+            setlistSort={navState.setlistSort}
+            onSetlistSortChange={(next) =>
+              updateNavState((prev) => ({ ...prev, setlistSort: next }))
+            }
+            setlistFilters={navState.setlistFilters}
+            onSetlistFiltersChange={(next) =>
+              updateNavState((prev) => ({ ...prev, setlistFilters: next }))
+            }
+            setlistItemSort={navState.setlistItemSort}
+            onSetlistItemSortChange={(next) =>
+              updateNavState((prev) => ({ ...prev, setlistItemSort: next }))
+            }
+            setlistItemFilters={navState.setlistItemFilters}
+            onSetlistItemFiltersChange={(next) =>
+              updateNavState((prev) => ({ ...prev, setlistItemFilters: next }))
+            }
           />
         ) : (
           <>
@@ -573,74 +798,61 @@ export function LibraryView({
             )}
 
             <div className="library-controls">
-              <div className="search-box-wrap">
-                <Search size={18} className="search-box-icon" />
-                <input
-                  type="search"
-                  className="search-box-input"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={t.library.searchPlaceholder}
-                  aria-label={t.library.searchPlaceholder}
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    className="search-clear-btn"
-                    onClick={() => setSearchQuery('')}
-                    aria-label={t.library.clearSearch}
-                  >
-                    <X size={18} />
-                  </button>
-                )}
-              </div>
-
-              <div className="filter-chips-row">
-                <button
-                  type="button"
-                  className={`filter-chip ${filterMode === 'all' && !activeTag ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setFilterMode('all');
-                    setActiveTag(null);
-                  }}
-                >
-                  {t.library.filterAll}
-                </button>
-                <button
-                  type="button"
-                  className={`filter-chip ${filterMode === 'favorites' ? 'is-active' : ''}`}
-                  onClick={() =>
-                    setFilterMode((prev) =>
-                      prev === 'favorites' ? 'all' : 'favorites',
-                    )
-                  }
-                >
-                  <Star size={14} />
-                  <span>{t.library.filterFavorites}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`filter-chip ${filterMode === 'recent' ? 'is-active' : ''}`}
-                  onClick={() =>
-                    setFilterMode((prev) => (prev === 'recent' ? 'all' : 'recent'))
-                  }
-                >
-                  {t.library.filterRecent}
-                </button>
-
-                {allTags.map((tag) => (
-                  <button
-                    key={tag}
-                    type="button"
-                    className={`filter-chip ${activeTag === tag ? 'is-active' : ''}`}
-                    onClick={() =>
-                      setActiveTag((prev) => (prev === tag ? null : tag))
+              <div className="library-toolbar-row">
+                <div className="search-box-wrap">
+                  <Search size={18} className="search-box-icon" />
+                  <input
+                    type="search"
+                    className="search-box-input"
+                    value={searchQuery}
+                    onChange={(e) =>
+                      updateNavState((prev) => ({
+                        ...prev,
+                        searchQuery: e.target.value,
+                      }))
                     }
-                  >
-                    <Tag size={13} />
-                    <span>{tag}</span>
-                  </button>
-                ))}
+                    placeholder={t.library.searchPlaceholder}
+                    aria-label={t.library.searchPlaceholder}
+                  />
+                  {searchQuery && (
+                    <Tooltip content={t.library.clearSearch}>
+                      <button
+                        type="button"
+                        className="search-clear-btn"
+                        onClick={() =>
+                          updateNavState((prev) => ({ ...prev, searchQuery: '' }))
+                        }
+                        aria-label={t.library.clearSearch}
+                      >
+                        <X size={18} />
+                      </button>
+                    </Tooltip>
+                  )}
+                </div>
+
+                <SortFilterControls
+                  sortField={librarySort.field}
+                  sortDir={librarySort.dir}
+                  sortOptions={sortOptions}
+                  onSortChange={(next) =>
+                    updateNavState((prev) => ({ ...prev, librarySort: next }))
+                  }
+                  filterSections={filterSections}
+                  activeFilterCount={activeFilterCount}
+                  onClearFilters={() =>
+                    updateNavState((prev) => ({
+                      ...prev,
+                      libraryFilters: {
+                        favorites: false,
+                        recent: false,
+                        hasPitch: false,
+                        hasBpm: false,
+                        tags: [],
+                        folders: [],
+                      },
+                    }))
+                  }
+                />
               </div>
             </div>
 
@@ -686,15 +898,12 @@ export function LibraryView({
                     folderInfoByScoreId.get(score.id)?.relativeFolder ?? null;
                   return (
                     <article key={score.id} className="score-card">
-                      <button
-                        type="button"
-                        className="score-card-open"
-                        title={score.filePath}
-                        onClick={() => onOpenScore(score)}
-                      >
-                        <div className="score-card-icon">
-                          <FileMusic size={22} />
-                        </div>
+                      <Tooltip content={score.filePath} fullWidth>
+                        <button
+                          type="button"
+                          className="score-card-open"
+                          onClick={() => onOpenScore(score)}
+                        >
                         <div className="score-card-body">
                           <div className="score-card-title">{score.title}</div>
                           <div className="score-card-sub">
@@ -731,43 +940,48 @@ export function LibraryView({
                             </div>
                           )}
                         </div>
-                      </button>
+                        </button>
+                      </Tooltip>
 
                       <div className="score-card-actions">
-                        <button
-                          type="button"
-                          className="lib-btn lib-btn-icon"
-                          aria-label={
+                        <Tooltip
+                          content={
                             score.favorite
                               ? t.library.favoriteRemove
                               : t.library.favoriteAdd
                           }
-                          title={
-                            score.favorite
-                              ? t.library.favoriteRemove
-                              : t.library.favoriteAdd
-                          }
-                          onClick={() =>
-                            void onUpdateScore(score.id, {
-                              favorite: !score.favorite,
-                            })
-                          }
                         >
-                          <Star
-                            size={18}
-                            className={score.favorite ? 'star-active' : undefined}
-                            fill={score.favorite ? 'currentColor' : 'none'}
-                          />
-                        </button>
-                        <button
-                          type="button"
-                          className="lib-btn lib-btn-icon"
-                          aria-label={t.library.editTags}
-                          title={t.library.editTags}
-                          onClick={() => openTagEditor(score)}
-                        >
-                          <Tag size={18} />
-                        </button>
+                          <button
+                            type="button"
+                            className="lib-btn lib-btn-icon"
+                            aria-label={
+                              score.favorite
+                                ? t.library.favoriteRemove
+                                : t.library.favoriteAdd
+                            }
+                            onClick={() =>
+                              void onUpdateScore(score.id, {
+                                favorite: !score.favorite,
+                              })
+                            }
+                          >
+                            <Star
+                              size={18}
+                              className={score.favorite ? 'star-active' : undefined}
+                              fill={score.favorite ? 'currentColor' : 'none'}
+                            />
+                          </button>
+                        </Tooltip>
+                        <Tooltip content={t.library.editTags}>
+                          <button
+                            type="button"
+                            className="lib-btn lib-btn-icon"
+                            aria-label={t.library.editTags}
+                            onClick={() => openTagEditor(score)}
+                          >
+                            <Tag size={18} />
+                          </button>
+                        </Tooltip>
                       </div>
                     </article>
                   );
@@ -791,14 +1005,16 @@ export function LibraryView({
           <div className="lib-modal-card">
             <div className="lib-modal-head">
               <h2>{t.library.manageFolders}</h2>
-              <button
-                type="button"
-                className="lib-btn lib-btn-icon"
-                aria-label={t.common.close}
-                onClick={() => setFoldersOpen(false)}
-              >
-                <X size={20} />
-              </button>
+              <Tooltip content={t.common.close}>
+                <button
+                  type="button"
+                  className="lib-btn lib-btn-icon"
+                  aria-label={t.common.close}
+                  onClick={() => setFoldersOpen(false)}
+                >
+                  <X size={20} />
+                </button>
+              </Tooltip>
             </div>
             <div className="lib-modal-body scroll-area">
               {folders.length === 0 ? (
@@ -809,24 +1025,26 @@ export function LibraryView({
                 folders.map((folder) => (
                   <div key={folder.id} className="folder-row">
                     <span className="folder-path">{folder.path}</span>
-                    <button
-                      type="button"
-                      className="lib-btn lib-btn-icon"
-                      aria-label={t.library.refresh}
-                      title={t.library.refresh}
-                      onClick={() => void onScanLibrary(folder.id)}
-                    >
-                      <RefreshCw size={18} />
-                    </button>
-                    <button
-                      type="button"
-                      className="lib-btn lib-btn-icon"
-                      aria-label={t.library.removeFolder}
-                      title={t.library.removeFolder}
-                      onClick={() => void onRemoveFolder(folder.id)}
-                    >
-                      <Trash2 size={18} />
-                    </button>
+                    <Tooltip content={t.library.refresh}>
+                      <button
+                        type="button"
+                        className="lib-btn lib-btn-icon"
+                        aria-label={t.library.refresh}
+                        onClick={() => void onScanLibrary(folder.id)}
+                      >
+                        <RefreshCw size={18} />
+                      </button>
+                    </Tooltip>
+                    <Tooltip content={t.library.removeFolder}>
+                      <button
+                        type="button"
+                        className="lib-btn lib-btn-icon"
+                        aria-label={t.library.removeFolder}
+                        onClick={() => void onRemoveFolder(folder.id)}
+                      >
+                        <Trash2 size={18} />
+                      </button>
+                    </Tooltip>
                   </div>
                 ))
               )}
@@ -865,14 +1083,16 @@ export function LibraryView({
           <form className="lib-modal-card" onSubmit={handleSaveScoreEditor}>
             <div className="lib-modal-head">
               <h2>{t.library.editTags}</h2>
-              <button
-                type="button"
-                className="lib-btn lib-btn-icon"
-                aria-label={t.common.close}
-                onClick={() => setEditingScore(null)}
-              >
-                <X size={20} />
-              </button>
+              <Tooltip content={t.common.close}>
+                <button
+                  type="button"
+                  className="lib-btn lib-btn-icon"
+                  aria-label={t.common.close}
+                  onClick={() => setEditingScore(null)}
+                >
+                  <X size={20} />
+                </button>
+              </Tooltip>
             </div>
 
             <div className="lib-modal-body scroll-area">
@@ -895,16 +1115,18 @@ export function LibraryView({
                   {tagsDraft.map((tag) => (
                     <span key={tag} className="tag-chip-editable">
                       <span>{tag}</span>
-                      <button
-                        type="button"
-                        className="tag-chip-remove"
-                        aria-label={`${t.common.delete} ${tag}`}
-                        onClick={() =>
-                          setTagsDraft(tagsDraft.filter((item) => item !== tag))
-                        }
-                      >
-                        <X size={14} />
-                      </button>
+                      <Tooltip content={`${t.common.delete} ${tag}`}>
+                        <button
+                          type="button"
+                          className="tag-chip-remove"
+                          aria-label={`${t.common.delete} ${tag}`}
+                          onClick={() =>
+                            setTagsDraft(tagsDraft.filter((item) => item !== tag))
+                          }
+                        >
+                          <X size={14} />
+                        </button>
+                      </Tooltip>
                     </span>
                   ))}
                 </div>

@@ -15,6 +15,7 @@ import {
   openTextFileWithDialog,
   saveTextFileWithDialog,
 } from '../../services/tauriApi';
+import { Tooltip } from '../common';
 import './settings.css';
 
 export interface SettingsModalProps {
@@ -28,28 +29,48 @@ export interface SettingsModalProps {
 interface ToggleRowProps {
   label: string;
   hint?: string;
+  description: string;
   checked: boolean;
+  disabled?: boolean;
+  disabledReason?: string;
   onToggle: () => void;
 }
 
-function ToggleRow({ label, hint, checked, onToggle }: ToggleRowProps) {
+function ToggleRow({
+  label,
+  hint,
+  description,
+  checked,
+  disabled = false,
+  disabledReason,
+  onToggle,
+}: ToggleRowProps) {
   const isChecked = Boolean(checked);
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={isChecked}
-      className="settings-toggle-row"
-      onClick={onToggle}
+    <Tooltip
+      content={description}
+      disabledReason={disabled ? disabledReason : undefined}
+      fullWidth
     >
-      <span className="settings-toggle-text">
-        <span className="settings-toggle-title">{label}</span>
-        {hint && <span className="settings-toggle-hint">{hint}</span>}
-      </span>
-      <span className={`settings-switch ${isChecked ? 'is-on' : ''}`} aria-hidden="true">
-        <span className="settings-switch-thumb" />
-      </span>
-    </button>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={isChecked}
+        disabled={disabled}
+        className={`settings-toggle-row ${disabled ? 'is-disabled' : ''}`}
+        onClick={() => {
+          if (!disabled) onToggle();
+        }}
+      >
+        <span className="settings-toggle-text">
+          <span className="settings-toggle-title">{label}</span>
+          {hint && <span className="settings-toggle-hint">{hint}</span>}
+        </span>
+        <span className={`settings-switch ${isChecked ? 'is-on' : ''}`} aria-hidden="true">
+          <span className="settings-switch-thumb" />
+        </span>
+      </button>
+    </Tooltip>
   );
 }
 
@@ -179,6 +200,19 @@ export function SettingsModal({
     { value: 'horizontal', label: t.settings.readingModeHorizontal },
   ];
 
+  const isScrollMode = settings.readingMode !== 'page';
+  const activeReadingModeLabel =
+    settings.readingMode === 'vertical'
+      ? t.settings.readingModeVertical
+      : settings.readingMode === 'horizontal'
+        ? t.settings.readingModeHorizontal
+        : t.settings.readingModePage;
+  const readingModeDisabledReason = isScrollMode
+    ? formatMessage(t.settings.descriptions.disabledByReadingMode, {
+        mode: activeReadingModeLabel,
+      })
+    : undefined;
+
   return (
     <div
       className="settings-backdrop"
@@ -192,142 +226,168 @@ export function SettingsModal({
       <div className="settings-modal">
         <div className="settings-header">
           <h2>{t.settings.title}</h2>
-          <button
-            type="button"
-            className="settings-close-btn"
-            aria-label={t.common.close}
-            onClick={onClose}
-          >
-            <X size={20} />
-          </button>
+          <Tooltip content={t.common.close}>
+            <button
+              type="button"
+              className="settings-close-btn"
+              aria-label={t.common.close}
+              onClick={onClose}
+            >
+              <X size={20} />
+            </button>
+          </Tooltip>
         </div>
 
         <div className="settings-body scroll-area">
-          <div className="settings-group">
-            <span className="settings-group-label">{t.settings.language}</span>
-            <div className="settings-segmented">
-              {languageOptions.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={settings.language === opt.value}
-                  className={`settings-option-btn ${settings.language === opt.value ? 'is-active' : ''}`}
-                  onClick={() => updateField('language', opt.value)}
-                >
-                  {opt.label}
-                </button>
-              ))}
+          <Tooltip content={t.settings.descriptions.language} fullWidth>
+            <div className="settings-group">
+              <span className="settings-group-label">{t.settings.language}</span>
+              <div className="settings-segmented">
+                {languageOptions.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={settings.language === opt.value}
+                    className={`settings-option-btn ${settings.language === opt.value ? 'is-active' : ''}`}
+                    onClick={() => updateField('language', opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          </Tooltip>
+
+          <Tooltip content={t.settings.descriptions.noteNaming} fullWidth>
+            <div className="settings-group">
+              <span className="settings-group-label">{t.settings.noteNaming}</span>
+              <div className="settings-segmented">
+                {noteNamingOptions.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={settings.noteNaming === opt.value}
+                    className={`settings-option-btn ${settings.noteNaming === opt.value ? 'is-active' : ''}`}
+                    onClick={() => updateField('noteNaming', opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </Tooltip>
 
           <div className="settings-group">
-            <span className="settings-group-label">{t.settings.noteNaming}</span>
-            <div className="settings-segmented">
-              {noteNamingOptions.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={settings.noteNaming === opt.value}
-                  className={`settings-option-btn ${settings.noteNaming === opt.value ? 'is-active' : ''}`}
-                  onClick={() => updateField('noteNaming', opt.value)}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="settings-group">
-            <span className="settings-group-label">{t.settings.referencePitch}</span>
+            <Tooltip content={t.settings.descriptions.referencePitch} fullWidth>
+              <span className="settings-group-label">{t.settings.referencePitch}</span>
+            </Tooltip>
             <div className="settings-pitch-row">
-              <button
-                type="button"
-                className="settings-pitch-btn"
-                aria-label={t.settings.referencePitchDecrease}
-                disabled={settings.referencePitchHz <= 438}
-                onClick={() => stepPitch(-1)}
+              <Tooltip content={t.settings.referencePitchDecrease}>
+                <button
+                  type="button"
+                  className="settings-pitch-btn"
+                  aria-label={t.settings.referencePitchDecrease}
+                  disabled={settings.referencePitchHz <= 438}
+                  onClick={() => stepPitch(-1)}
+                >
+                  <Minus size={18} />
+                </button>
+              </Tooltip>
+              <Tooltip
+                content={t.settings.descriptions.referencePitch}
+                className="settings-pitch-slider-tooltip"
+                fullWidth
               >
-                <Minus size={18} />
-              </button>
-              <input
-                type="range"
-                className="settings-pitch-slider"
-                min={438}
-                max={444}
-                step={1}
-                value={settings.referencePitchHz}
-                aria-label={t.settings.referencePitch}
-                onChange={(e) =>
-                  updateField('referencePitchHz', Number(e.target.value))
-                }
-              />
-              <button
-                type="button"
-                className="settings-pitch-btn"
-                aria-label={t.settings.referencePitchIncrease}
-                disabled={settings.referencePitchHz >= 444}
-                onClick={() => stepPitch(1)}
-              >
-                <Plus size={18} />
-              </button>
-              <span className="settings-pitch-value">
-                {formatMessage(t.settings.hzUnit, {
-                  hz: settings.referencePitchHz,
-                })}
-              </span>
+                <input
+                  type="range"
+                  className="settings-pitch-slider"
+                  min={438}
+                  max={444}
+                  step={1}
+                  value={settings.referencePitchHz}
+                  aria-label={t.settings.referencePitch}
+                  onChange={(e) =>
+                    updateField('referencePitchHz', Number(e.target.value))
+                  }
+                />
+              </Tooltip>
+              <Tooltip content={t.settings.referencePitchIncrease}>
+                <button
+                  type="button"
+                  className="settings-pitch-btn"
+                  aria-label={t.settings.referencePitchIncrease}
+                  disabled={settings.referencePitchHz >= 444}
+                  onClick={() => stepPitch(1)}
+                >
+                  <Plus size={18} />
+                </button>
+              </Tooltip>
+              <Tooltip content={t.settings.descriptions.referencePitch}>
+                <span className="settings-pitch-value">
+                  {formatMessage(t.settings.hzUnit, {
+                    hz: settings.referencePitchHz,
+                  })}
+                </span>
+              </Tooltip>
             </div>
           </div>
 
-          <div className="settings-group">
-            <span className="settings-group-label">{t.settings.theme}</span>
-            <div className="settings-segmented">
-              {themeOptions.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={settings.theme === opt.value}
-                  className={`settings-option-btn ${settings.theme === opt.value ? 'is-active' : ''}`}
-                  onClick={() => updateField('theme', opt.value)}
-                >
-                  {opt.label}
-                </button>
-              ))}
+          <Tooltip content={t.settings.descriptions.theme} fullWidth>
+            <div className="settings-group">
+              <span className="settings-group-label">{t.settings.theme}</span>
+              <div className="settings-segmented">
+                {themeOptions.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={settings.theme === opt.value}
+                    className={`settings-option-btn ${settings.theme === opt.value ? 'is-active' : ''}`}
+                    onClick={() => updateField('theme', opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          </Tooltip>
 
-          <div className="settings-group">
-            <span className="settings-group-label">{t.settings.paperTint}</span>
-            <div className="settings-segmented">
-              {paperOptions.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={settings.paperTint === opt.value}
-                  className={`settings-option-btn ${settings.paperTint === opt.value ? 'is-active' : ''}`}
-                  onClick={() => updateField('paperTint', opt.value)}
-                >
-                  {opt.label}
-                </button>
-              ))}
+          <Tooltip content={t.settings.descriptions.paperTint} fullWidth>
+            <div className="settings-group">
+              <span className="settings-group-label">{t.settings.paperTint}</span>
+              <div className="settings-segmented">
+                {paperOptions.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={settings.paperTint === opt.value}
+                    className={`settings-option-btn ${settings.paperTint === opt.value ? 'is-active' : ''}`}
+                    onClick={() => updateField('paperTint', opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          </Tooltip>
 
-          <div className="settings-group">
-            <span className="settings-group-label">{t.settings.readingMode}</span>
-            <div className="settings-segmented">
-              {readingModeOptions.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={settings.readingMode === opt.value}
-                  className={`settings-option-btn ${settings.readingMode === opt.value ? 'is-active' : ''}`}
-                  onClick={() => updateField('readingMode', opt.value)}
-                >
-                  {opt.label}
-                </button>
-              ))}
+          <Tooltip content={t.settings.descriptions.readingMode} fullWidth>
+            <div className="settings-group">
+              <span className="settings-group-label">{t.settings.readingMode}</span>
+              <div className="settings-segmented">
+                {readingModeOptions.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={settings.readingMode === opt.value}
+                    className={`settings-option-btn ${settings.readingMode === opt.value ? 'is-active' : ''}`}
+                    onClick={() => updateField('readingMode', opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          </Tooltip>
 
           <div className="settings-group">
             <span className="settings-group-label">
@@ -335,27 +395,37 @@ export function SettingsModal({
             </span>
             <ToggleRow
               label={t.settings.swipeToTurn}
+              description={t.settings.descriptions.swipeToTurn}
               checked={settings.swipeEnabled}
+              disabled={isScrollMode}
+              disabledReason={readingModeDisabledReason}
               onToggle={() =>
                 updateField('swipeEnabled', !settings.swipeEnabled)
               }
             />
             <ToggleRow
               label={t.settings.tapZones}
+              description={t.settings.descriptions.tapZones}
               checked={settings.tapZonesEnabled}
+              disabled={isScrollMode}
+              disabledReason={readingModeDisabledReason}
               onToggle={() =>
                 updateField('tapZonesEnabled', !settings.tapZonesEnabled)
               }
             />
             <ToggleRow
               label={t.settings.halfPageDefault}
+              description={t.settings.descriptions.halfPageDefault}
               checked={settings.halfPageModeDefault}
+              disabled={isScrollMode}
+              disabledReason={readingModeDisabledReason}
               onToggle={() =>
                 updateField('halfPageModeDefault', !settings.halfPageModeDefault)
               }
             />
             <ToggleRow
               label={t.settings.autoCropDefault}
+              description={t.settings.descriptions.autoCropDefault}
               checked={settings.autoCropDefault}
               onToggle={() =>
                 updateField('autoCropDefault', !settings.autoCropDefault)
@@ -364,6 +434,7 @@ export function SettingsModal({
             <ToggleRow
               label={t.settings.wakeLock}
               hint={t.settings.wakeLockHint}
+              description={t.settings.descriptions.wakeLock}
               checked={settings.wakeLockEnabled}
               onToggle={() =>
                 updateField('wakeLockEnabled', !settings.wakeLockEnabled)
@@ -378,6 +449,7 @@ export function SettingsModal({
             <ToggleRow
               label={t.settings.twoFingerGestures}
               hint={t.settings.twoFingerGesturesHint}
+              description={t.settings.descriptions.twoFingerGestures}
               checked={settings.twoFingerGesturesEnabled}
               onToggle={() =>
                 updateField(
@@ -391,24 +463,28 @@ export function SettingsModal({
           <div className="settings-group">
             <span className="settings-group-label">{t.settings.backupSection}</span>
             <div className="settings-backup-actions">
-              <button
-                type="button"
-                className="settings-action-btn"
-                disabled={backupBusy}
-                onClick={() => void handleExportBackup()}
-              >
-                <Download size={18} />
-                <span>{t.settings.backupExport}</span>
-              </button>
-              <button
-                type="button"
-                className="settings-action-btn"
-                disabled={backupBusy}
-                onClick={() => void handleRestoreBackup()}
-              >
-                <Upload size={18} />
-                <span>{t.settings.backupRestore}</span>
-              </button>
+              <Tooltip content={t.settings.descriptions.backupExport} fullWidth>
+                <button
+                  type="button"
+                  className="settings-action-btn"
+                  disabled={backupBusy}
+                  onClick={() => void handleExportBackup()}
+                >
+                  <Download size={18} />
+                  <span>{t.settings.backupExport}</span>
+                </button>
+              </Tooltip>
+              <Tooltip content={t.settings.descriptions.backupRestore} fullWidth>
+                <button
+                  type="button"
+                  className="settings-action-btn"
+                  disabled={backupBusy}
+                  onClick={() => void handleRestoreBackup()}
+                >
+                  <Upload size={18} />
+                  <span>{t.settings.backupRestore}</span>
+                </button>
+              </Tooltip>
             </div>
             {backupFeedback && (
               <div

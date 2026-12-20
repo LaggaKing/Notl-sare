@@ -152,12 +152,12 @@ describe('geometry helpers', () => {
     expect(smoothed[smoothed.length - 1]).toEqual({ x: 0.4, y: 0.25 });
   });
 
-  it('svgPathForPoints builds quadratic Bezier SVG path strings', () => {
+  it('svgPathForPoints emits exact line segments at sharp corners (>= 35 deg) and quadratic Beziers on gentle curves', () => {
     expect(svgPathForPoints([])).toBe('');
     expect(svgPathForPoints([{ x: 0.5, y: 0.5 }], 1000, 1000)).toBe(
       'M 500.00 500.00 L 500.00 500.00'
     );
-    const path = svgPathForPoints(
+    const sharpPath = svgPathForPoints(
       [
         { x: 0.1, y: 0.2 },
         { x: 0.3, y: 0.4 },
@@ -166,9 +166,21 @@ describe('geometry helpers', () => {
       1000,
       1000
     );
-    expect(path).toContain('M 100.00 200.00');
-    expect(path).toContain('Q 300.00 400.00');
-    expect(path).toContain('L 500.00 200.00');
+    expect(sharpPath).toBe('M 100.00 200.00 L 300.00 400.00 L 500.00 200.00');
+
+    const gentlePath = svgPathForPoints(
+      [
+        { x: 0.1, y: 0.5 },
+        { x: 0.3, y: 0.46 },
+        { x: 0.5, y: 0.48 },
+        { x: 0.7, y: 0.54 },
+      ],
+      1000,
+      1000
+    );
+    expect(gentlePath).toContain('M 100.00 500.00');
+    expect(gentlePath).toContain('Q 300.00 460.00');
+    expect(gentlePath).toContain('L 700.00 540.00');
   });
 
   it('hitTestItem accurately tests strokes, shapes, stamps, and text', () => {
@@ -766,6 +778,163 @@ describe('AnnotationCanvas resize, text, and eraser scrub', () => {
     const withText = onChange.mock.calls[1][0] as PageAnnotations;
     expect(withText.items).toHaveLength(2);
     expect(withText.items[1].kind).toBe('text');
+    if (withText.items[1].kind === 'text') {
+      expect(withText.items[1].bgColor).toBeUndefined();
+    }
+    expect(container.querySelectorAll('svg rect')).toHaveLength(0);
+  });
+
+  it('R4: renders legacy bgColor text without any background <rect>, omits bgColor on create, and styles inline editor with transparent bg and ink color', () => {
+    const onChange = vi.fn();
+    const legacyPage: PageAnnotations = {
+      ...makeBasePageAnnotations(),
+      items: [
+        {
+          kind: 'text',
+          id: 'legacy-boxed',
+          layerId: 'default',
+          position: { x: 0.2, y: 0.25 },
+          text: 'Andas här',
+          fontSize: 0.023,
+          color: '#2563eb',
+          bgColor: '#fcfbf7',
+          opacity: 0.9,
+        },
+      ],
+    };
+
+    const { container, rerender } = render(
+      <AnnotationCanvas
+        pageAnnotations={legacyPage}
+        onChange={onChange}
+        toolState={{
+          ...createDefaultAnnotationToolState(),
+          tool: 'text',
+          textColor: '#d64545',
+        }}
+        activeLayerId="default"
+        active={true}
+        showAllAnnotations={true}
+        language="sv"
+        pageWidth={500}
+        pageHeight={707}
+      />
+    );
+
+    // Zero <rect> elements even for legacy items carrying bgColor
+    expect(container.querySelectorAll('svg rect')).toHaveLength(0);
+    expect(container.querySelectorAll('svg text')).toHaveLength(1);
+    expect(container.querySelector('.notl-sare-selection-box')).toBeNull();
+
+    // Selecting the text item shows selection overlay box only while selected
+    rerender(
+      <AnnotationCanvas
+        pageAnnotations={legacyPage}
+        onChange={onChange}
+        toolState={{
+          ...createDefaultAnnotationToolState(),
+          tool: 'select',
+          textColor: '#d64545',
+        }}
+        activeLayerId="default"
+        active={true}
+        showAllAnnotations={true}
+        language="sv"
+        pageWidth={500}
+        pageHeight={707}
+      />
+    );
+    const root = container.querySelector('.notl-sare-annotation-root')!;
+    mockRect(root);
+    fireEvent.pointerDown(root, { pointerId: 1, clientX: 115, clientY: 185 });
+    fireEvent.pointerUp(root, { pointerId: 1, clientX: 115, clientY: 185 });
+    expect(container.querySelector('.notl-sare-selection-box')).not.toBeNull();
+    expect(container.querySelectorAll('svg rect')).toHaveLength(0);
+
+    // Switch back to text tool and tap empty space to open inline transparent editor
+    rerender(
+      <AnnotationCanvas
+        pageAnnotations={legacyPage}
+        onChange={onChange}
+        toolState={{
+          ...createDefaultAnnotationToolState(),
+          tool: 'text',
+          textColor: '#d64545',
+        }}
+        activeLayerId="default"
+        active={true}
+        showAllAnnotations={true}
+        language="sv"
+        pageWidth={500}
+        pageHeight={707}
+      />
+    );
+    fireEvent.pointerDown(root, { pointerId: 2, clientX: 250, clientY: 400 });
+    fireEvent.pointerUp(root, { pointerId: 2, clientX: 250, clientY: 400 });
+
+    const input = container.querySelector('.notl-sare-text-popover-input') as HTMLTextAreaElement;
+    expect(input).not.toBeNull();
+    expect(input.style.color).toBe('rgb(214, 69, 69)');
+
+    fireEvent.change(input, { target: { value: 'Piano subito' } });
+    fireEvent.click(screen.getByText('Spara'));
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const saved = onChange.mock.calls[0][0] as PageAnnotations;
+    const created = saved.items.find((i) => i.kind === 'text' && i.text === 'Piano subito');
+    expect(created).toBeDefined();
+    if (created && created.kind === 'text') {
+      expect('bgColor' in created && created.bgColor !== undefined).toBe(false);
+    }
+  });
+
+  it('R3: AnnotationCanvas live pointer sampling captures dense sharp corners (>= 0.0005 floor)', () => {
+    const onChange = vi.fn();
+    const { container } = render(
+      <AnnotationCanvas
+        pageAnnotations={makeBasePageAnnotations()}
+        onChange={onChange}
+        toolState={{ ...createDefaultAnnotationToolState(), tool: 'pen' }}
+        activeLayerId="default"
+        active={true}
+        showAllAnnotations={true}
+        language="sv"
+        pageWidth={1000}
+        pageHeight={1414}
+      />
+    );
+
+    const root = container.querySelector('.notl-sare-annotation-root')!;
+    Object.defineProperty(root, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({
+        left: 0,
+        top: 0,
+        width: 1000,
+        height: 1414,
+        right: 1000,
+        bottom: 1414,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+
+    // Draw a small crisp 'V' where apex is 0.008 horizontally & 0.014 vertically,
+    // with dense pre-apex sample 0.0009 away (< old 0.0012 floor, >= new 0.0005 floor)
+    fireEvent.pointerDown(root, { pointerId: 1, clientX: 200, clientY: 300 });
+    fireEvent.pointerMove(root, { pointerId: 1, clientX: 208, clientY: 319.1 });
+    fireEvent.pointerMove(root, { pointerId: 1, clientX: 208.8, clientY: 320 }); // apex (0.2088, ~0.2263)
+    fireEvent.pointerMove(root, { pointerId: 1, clientX: 217, clientY: 300 });
+    fireEvent.pointerUp(root, { pointerId: 1, clientX: 217, clientY: 300 });
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const saved = onChange.mock.calls[0][0] as PageAnnotations;
+    const stroke = saved.items[0];
+    expect(stroke.kind).toBe('stroke');
+    if (stroke.kind === 'stroke') {
+      expect(stroke.points.some((pt) => Math.abs(pt.x - 0.2088) < 0.0002)).toBe(true);
+    }
   });
 
   it('erases items on eraser drag scrub as one batch commit', () => {
@@ -839,30 +1008,122 @@ describe('Merged geometry, hidden layers, and PDF export assertions', () => {
     });
   }
 
-  it('handles empty/single strokes, 3-tap blending, and cubicSvgPathForPoints', () => {
+  it('handles empty/single strokes, corner-preserving smoothing, and cubicSvgPathForPoints', () => {
     expect(smoothStrokePoints([])).toEqual([]);
     expect(smoothStrokePoints([{ x: 0.2, y: 0.3 }])).toEqual([{ x: 0.2, y: 0.3 }]);
 
-    const points = [
+    // Sharp turning vertices (>= 35 deg) are pinned with zero inward displacement
+    const sharpPoints = [
       { x: 0.1, y: 0.5, p: 0.4 },
       { x: 0.1004, y: 0.5004, p: 0.5 },
       { x: 0.2, y: 0.4, p: 0.6 },
       { x: 0.3, y: 0.6, p: 0.7 },
       { x: 0.4, y: 0.5, p: 0.8 },
     ];
-    const smoothed = smoothStrokePoints(points, 0.01);
-    expect(smoothed).toHaveLength(4);
-    expect(smoothed[1].x).toBeCloseTo(0.1 * 0.2 + 0.2 * 0.6 + 0.3 * 0.2, 6);
-    expect(smoothed[1].y).toBeCloseTo(0.5 * 0.2 + 0.4 * 0.6 + 0.6 * 0.2, 6);
+    const smoothedSharp = smoothStrokePoints(sharpPoints, 0.01);
+    expect(smoothedSharp).toHaveLength(4);
+    expect(smoothedSharp[1]).toEqual({ x: 0.2, y: 0.4, p: 0.6 });
+    expect(smoothedSharp[2]).toEqual({ x: 0.3, y: 0.6, p: 0.7 });
 
-    const pts = [
+    // Gentle low-curvature sweep (< 35 deg) is lightly smoothed (0.15 / 0.70 / 0.15)
+    const gentlePoints = [
+      { x: 0.1, y: 0.5, p: 0.5 },
+      { x: 0.25, y: 0.47, p: 0.5 },
+      { x: 0.4, y: 0.49, p: 0.5 },
+      { x: 0.55, y: 0.54, p: 0.5 },
+    ];
+    const smoothedGentle = smoothStrokePoints(gentlePoints, 0.01);
+    expect(smoothedGentle).toHaveLength(4);
+    expect(smoothedGentle[1].x).toBeCloseTo(0.1 * 0.15 + 0.25 * 0.7 + 0.4 * 0.15, 6);
+    expect(smoothedGentle[1].y).toBeCloseTo(0.5 * 0.15 + 0.47 * 0.7 + 0.49 * 0.15, 6);
+
+    // cubicSvgPathForPoints emits exact L at sharp vertices and C on gentle sweeps
+    const sharpPts = [
       { x: 0.1, y: 0.2 },
       { x: 0.3, y: 0.5 },
       { x: 0.6, y: 0.3 },
       { x: 0.8, y: 0.4 },
     ];
-    const cubicPath = cubicSvgPathForPoints(pts, 595, 842);
-    expect(cubicPath).toMatch(/^M 59\.50 168\.40 C .+ C .+ L 476\.00 336\.80$/);
+    const sharpCubic = cubicSvgPathForPoints(sharpPts, 595, 842);
+    expect(sharpCubic).toBe('M 59.50 168.40 L 178.50 421.00 L 357.00 252.60 L 476.00 336.80');
+
+    const gentlePts = [
+      { x: 0.1, y: 0.5 },
+      { x: 0.3, y: 0.46 },
+      { x: 0.5, y: 0.48 },
+      { x: 0.7, y: 0.54 },
+    ];
+    const gentleCubic = cubicSvgPathForPoints(gentlePts, 595, 842);
+    expect(gentleCubic).toMatch(/^M 59\.50 421\.00 C .+ C .+ L 416\.50 454\.68$/);
+  });
+
+  it('R3: preserves crisp vertices on handwritten A, M, and 4 strokes while keeping long slurs smooth and filtering micro-jitter', () => {
+    // Letter 'A' peak with dense sampling around apex (0.0008 spacing < 0.0012 default)
+    const letterA = [
+      { x: 0.2, y: 0.3 },
+      { x: 0.2052, y: 0.2807 },
+      { x: 0.206, y: 0.28 }, // sharp apex (~150 deg turn), 0.0010 from prev (> 0.0006 floor)
+      { x: 0.2068, y: 0.2807 },
+      { x: 0.212, y: 0.3 },
+    ];
+    const smoothedA = smoothStrokePoints(letterA);
+    expect(smoothedA.some((pt) => Math.abs(pt.x - 0.206) < 1e-6 && Math.abs(pt.y - 0.28) < 1e-6)).toBe(true);
+    const pathA = svgPathForPoints(smoothedA, 1000, 1414);
+    expect(pathA).toContain('L 206.00 395.92');
+
+    // Letter 'M' with 3 crisp peaks/valleys
+    const letterM = [
+      { x: 0.3, y: 0.3 },
+      { x: 0.3, y: 0.28 },
+      { x: 0.308, y: 0.294 },
+      { x: 0.316, y: 0.28 },
+      { x: 0.316, y: 0.3 },
+    ];
+    const smoothedM = smoothStrokePoints(letterM);
+    expect(smoothedM).toEqual(letterM);
+    expect(svgPathForPoints(smoothedM, 1000, 1000)).toBe(
+      'M 300.00 300.00 L 300.00 280.00 L 308.00 294.00 L 316.00 280.00 L 316.00 300.00'
+    );
+    expect(cubicSvgPathForPoints(smoothedM, 1000, 1000)).toBe(
+      'M 300.00 300.00 L 300.00 280.00 L 308.00 294.00 L 316.00 280.00 L 316.00 300.00'
+    );
+
+    // Digit '4' with sharp 90-deg corner
+    const digit4 = [
+      { x: 0.41, y: 0.28 },
+      { x: 0.4, y: 0.292 },
+      { x: 0.416, y: 0.292 },
+    ];
+    expect(smoothStrokePoints(digit4)).toEqual(digit4);
+    expect(svgPathForPoints(digit4, 1000, 1000)).toBe(
+      'M 410.00 280.00 L 400.00 292.00 L 416.00 292.00'
+    );
+
+    // Sub-floor micro-jitter (< 0.5 * minDistance) on a straight line is still filtered out
+    const jitteryLine = [
+      { x: 0.1, y: 0.5 },
+      { x: 0.1002, y: 0.5002 },
+      { x: 0.1004, y: 0.5 },
+      { x: 0.2, y: 0.5 },
+    ];
+    expect(smoothStrokePoints(jitteryLine)).toEqual([
+      { x: 0.1, y: 0.5 },
+      { x: 0.2, y: 0.5 },
+    ]);
+
+    // Long gentle slur remains smooth (Q in SVG, C in PDF cubic export)
+    const slur = [
+      { x: 0.1, y: 0.6 },
+      { x: 0.2, y: 0.575 },
+      { x: 0.35, y: 0.562 },
+      { x: 0.5, y: 0.57 },
+      { x: 0.65, y: 0.595 },
+    ];
+    const slurSmoothed = smoothStrokePoints(slur);
+    const slurSvg = svgPathForPoints(slurSmoothed, 1000, 1414);
+    const slurCubic = cubicSvgPathForPoints(slurSmoothed, 1000, 1414);
+    expect(slurSvg).toContain(' Q ');
+    expect(slurCubic).toContain(' C ');
   });
 
   it('tests hitTestItem for slur, bracket, and distant negative cases', () => {
@@ -1764,5 +2025,284 @@ describe('F5: AnnotationCanvas opacity creation, rendering, legacy fallback, and
     fireEvent.click(screen.getByLabelText('Ta bort'));
     expect(onChange).toHaveBeenCalledTimes(1);
     expect((onChange.mock.calls[0][0] as PageAnnotations).items).toHaveLength(0);
+  });
+});
+
+describe('Annotations unified Tooltip migration', () => {
+  it('renders unified [role="tooltip"] without native title attributes across toolbar, palette, and selection handles', () => {
+    const pageWithStamp: PageAnnotations = {
+      ...makeBasePageAnnotations(),
+      items: [
+        {
+          kind: 'stamp',
+          id: 'st-tip',
+          layerId: 'default',
+          stampType: 'fermata',
+          position: { x: 0.5, y: 0.5 },
+          scale: 1,
+          color: '#141416',
+        },
+      ],
+    };
+
+    const { container } = render(
+      <div>
+        <AnnotationToolbar
+          language="sv"
+          toolState={{ ...createDefaultAnnotationToolState(), tool: 'select' }}
+          onToolStateChange={() => {}}
+          layers={pageWithStamp.layers}
+          activeLayerId="default"
+          onSelectLayer={() => {}}
+          onAddLayer={() => {}}
+          onToggleLayerVisibility={() => {}}
+          canUndo={false}
+          canRedo={false}
+          onUndo={() => {}}
+          onRedo={() => {}}
+          showAllAnnotations={true}
+          onToggleShowAllAnnotations={() => {}}
+          onOpenStampPalette={() => {}}
+          onExportPdf={() => {}}
+          onDone={() => {}}
+        />
+        <StampPalette
+          open={true}
+          language="sv"
+          activeStamp="fermata"
+          onSelectStamp={() => {}}
+          onClose={() => {}}
+        />
+        <AnnotationCanvas
+          pageAnnotations={pageWithStamp}
+          onChange={() => {}}
+          toolState={{ ...createDefaultAnnotationToolState(), tool: 'select' }}
+          activeLayerId="default"
+          active={true}
+          showAllAnnotations={true}
+          language="sv"
+          pageWidth={500}
+          pageHeight={707}
+        />
+      </div>
+    );
+
+    expect(container.querySelectorAll('[title]')).toHaveLength(0);
+
+    const penBtn = screen.getByLabelText('Penna');
+    fireEvent.mouseEnter(penBtn.parentElement!);
+    expect(screen.getByRole('tooltip').textContent).toBe('Penna');
+    fireEvent.mouseLeave(penBtn.parentElement!);
+
+    const closePaletteBtn = screen.getByLabelText('Stäng');
+    fireEvent.mouseEnter(closePaletteBtn.parentElement!);
+    expect(screen.getByRole('tooltip').textContent).toBe('Stäng');
+    fireEvent.mouseLeave(closePaletteBtn.parentElement!);
+
+    const root = container.querySelector('.notl-sare-annotation-root')!;
+    Object.defineProperty(root, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({
+        left: 0,
+        top: 0,
+        width: 500,
+        height: 707,
+        right: 500,
+        bottom: 707,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+    fireEvent.pointerDown(root, { pointerId: 1, clientX: 250, clientY: 353.5 });
+    fireEvent.pointerUp(root, { pointerId: 1, clientX: 250, clientY: 353.5 });
+
+    const deleteHandle = screen.getByLabelText('Ta bort');
+    fireEvent.mouseEnter(deleteHandle.parentElement!);
+    expect(screen.getByRole('tooltip').textContent).toBe('Ta bort');
+  });
+});
+
+describe('Annotations viewport-safe popover positioning', () => {
+  it('positions layers popover below/above tall wrapped toolbars without clipping on tablet and desktop, and closes on Escape / outside pointerdown', () => {
+    const origW = window.innerWidth;
+    const origH = window.innerHeight;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 420 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 700 });
+
+    try {
+      const { container, rerender } = render(
+        <AnnotationToolbar
+          language="sv"
+          toolState={createDefaultAnnotationToolState()}
+          onToolStateChange={() => {}}
+          layers={[{ id: 'default', name: 'Anteckningar', visible: true }]}
+          activeLayerId="default"
+          onSelectLayer={() => {}}
+          onAddLayer={() => {}}
+          onToggleLayerVisibility={() => {}}
+          canUndo={false}
+          canRedo={false}
+          onUndo={() => {}}
+          onRedo={() => {}}
+          showAllAnnotations={true}
+          onToggleShowAllAnnotations={() => {}}
+          onOpenStampPalette={() => {}}
+          dockPosition="top"
+          onDone={() => {}}
+        />,
+      );
+
+      const toolbar = container.querySelector('.notl-sare-ann-toolbar') as HTMLElement;
+      const layersBtn = screen.getByLabelText('Lager');
+      Object.defineProperty(toolbar, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({
+          top: 10,
+          left: 8,
+          right: 412,
+          bottom: 210,
+          width: 404,
+          height: 200,
+          x: 8,
+          y: 10,
+          toJSON: () => ({}),
+        }),
+      });
+      Object.defineProperty(layersBtn, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({
+          top: 66,
+          left: 340,
+          right: 388,
+          bottom: 114,
+          width: 48,
+          height: 48,
+          x: 340,
+          y: 66,
+          toJSON: () => ({}),
+        }),
+      });
+
+      fireEvent.click(layersBtn);
+
+      const popover = screen.getByRole('dialog', { name: 'Lager' });
+      const leftPx = parseInt(popover.style.left, 10);
+      const topPx = parseInt(popover.style.top, 10);
+      const maxWidthPx = parseInt(popover.style.maxWidth, 10);
+      const maxHeightPx = parseInt(popover.style.maxHeight, 10);
+
+      // Top-docked tall toolbar (bottom=210) -> popover opens below at 218 with horizontal clamping inside [12, 408]
+      expect(topPx).toBe(218);
+      expect(leftPx).toBeGreaterThanOrEqual(12);
+      expect(leftPx + 360).toBeLessThanOrEqual(420 - 12);
+      expect(maxWidthPx).toBe(420 - 24);
+      expect(topPx + maxHeightPx).toBeLessThanOrEqual(700 - 12);
+      expect(popover.style.transform).toBe('none');
+
+      // Switch to bottom dock with tall toolbar near bottom (top=480) -> popover sits above toolbar without overflowing top
+      Object.defineProperty(toolbar, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({
+          top: 480,
+          left: 8,
+          right: 412,
+          bottom: 690,
+          width: 404,
+          height: 210,
+          x: 8,
+          y: 480,
+          toJSON: () => ({}),
+        }),
+      });
+      rerender(
+        <AnnotationToolbar
+          language="sv"
+          toolState={createDefaultAnnotationToolState()}
+          onToolStateChange={() => {}}
+          layers={[{ id: 'default', name: 'Anteckningar', visible: true }]}
+          activeLayerId="default"
+          onSelectLayer={() => {}}
+          onAddLayer={() => {}}
+          onToggleLayerVisibility={() => {}}
+          canUndo={false}
+          canRedo={false}
+          onUndo={() => {}}
+          onRedo={() => {}}
+          showAllAnnotations={true}
+          onToggleShowAllAnnotations={() => {}}
+          onOpenStampPalette={() => {}}
+          dockPosition="bottom"
+          onDone={() => {}}
+        />,
+      );
+
+      const bottomPx = parseInt(popover.style.bottom, 10);
+      const bottomMaxH = parseInt(popover.style.maxHeight, 10);
+      expect(bottomPx).toBe(700 - 480 + 8);
+      expect(bottomMaxH).toBeLessThanOrEqual(700 - bottomPx - 12);
+      expect(bottomMaxH).toBe(460);
+
+      // Escape closes layers popover
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.queryByRole('dialog', { name: 'Lager' })).toBeNull();
+
+      // Re-open and click outside to close
+      fireEvent.click(layersBtn);
+      expect(screen.getByRole('dialog', { name: 'Lager' })).toBeTruthy();
+      fireEvent.pointerDown(document.body);
+      expect(screen.queryByRole('dialog', { name: 'Lager' })).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origW });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origH });
+    }
+  });
+
+  it('clamps inline text popover within page bounds near right/bottom corner on narrow 420px tablet page', () => {
+    const { container } = render(
+      <AnnotationCanvas
+        pageAnnotations={makeBasePageAnnotations()}
+        onChange={() => {}}
+        toolState={{ ...createDefaultAnnotationToolState(), tool: 'text' }}
+        activeLayerId="default"
+        active={true}
+        showAllAnnotations={true}
+        language="sv"
+        pageWidth={420}
+        pageHeight={600}
+      />,
+    );
+
+    const root = container.querySelector('.notl-sare-annotation-root')!;
+    Object.defineProperty(root, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({
+        left: 0,
+        top: 0,
+        width: 420,
+        height: 600,
+        right: 420,
+        bottom: 600,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+
+    // Tap near bottom-right corner (410, 590)
+    fireEvent.pointerDown(root, { pointerId: 1, clientX: 410, clientY: 590 });
+    fireEvent.pointerUp(root, { pointerId: 1, clientX: 410, clientY: 590 });
+
+    const popover = container.querySelector('.notl-sare-text-popover') as HTMLElement;
+    expect(popover).toBeTruthy();
+    const leftPx = parseInt(popover.style.left, 10);
+    const topPx = parseInt(popover.style.top, 10);
+    const widthPx = parseInt(popover.style.width, 10);
+
+    expect(leftPx).toBeGreaterThanOrEqual(8);
+    expect(topPx).toBeGreaterThanOrEqual(8);
+    expect(widthPx).toBe(280);
+    expect(leftPx + widthPx).toBeLessThanOrEqual(420 - 8);
+    expect(topPx + 152).toBeLessThanOrEqual(600 - 8);
   });
 });

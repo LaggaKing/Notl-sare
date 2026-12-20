@@ -113,6 +113,22 @@ describe('i18n strict sv/en parity across all dictionaries', () => {
     expect(formatMessage(en.common.pageOf, { page: 3, total: 12 })).toBe(
       'Page 3 of 12',
     );
+    expect(
+      formatMessage(sv.reader.halfPageDisabledReason, { mode: sv.settings.readingModeVertical }),
+    ).toBe('Inaktiverad eftersom Läsläge är inställt på "Vertikal skroll".');
+    expect(
+      formatMessage(en.reader.halfPageDisabledReason, { mode: en.settings.readingModeVertical }),
+    ).toBe('Disabled because Reading mode is set to "Vertical scroll".');
+    expect(
+      formatMessage(sv.settings.descriptions.disabledByReadingMode, {
+        mode: sv.settings.readingModeHorizontal,
+      }),
+    ).toContain('Horisontell skroll');
+    expect(
+      formatMessage(en.settings.descriptions.disabledByReadingMode, {
+        mode: en.settings.readingModeHorizontal,
+      }),
+    ).toContain('Horizontal scroll');
   });
 
   it('formats Swedish H/B and English B/B♭ authentically across octaves with unified resolveNoteNaming', () => {

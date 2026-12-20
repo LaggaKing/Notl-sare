@@ -7,7 +7,12 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_APP_SETTINGS, type PageAnnotations, type ScoreRecord } from './types';
+import {
+  DEFAULT_APP_SETTINGS,
+  type PageAnnotations,
+  type ScoreRecord,
+  type Setlist,
+} from './types';
 import * as pdfModule from './pdf';
 import * as pdfExportModule from './services/pdfExport';
 import * as tauriApi from './services/tauriApi';
@@ -18,6 +23,8 @@ import {
   SCROLL_PAGE_GAP_PX,
 } from './components/reader';
 import { App } from './App';
+import { SetlistView } from './components/library';
+import { I18nProvider } from './i18n';
 
 function makeFakePdfDoc(pageCount = 2) {
   const makeRendered = (pageNum: number) => ({
@@ -153,9 +160,9 @@ describe('App end-to-end integration & hardening', () => {
     fireEvent.click(screen.getByText('Klar'));
 
     await waitFor(() => {
-      expect(screen.getByLabelText('Bibliotek')).toBeTruthy();
+      expect(screen.getByLabelText('Tillbaka')).toBeTruthy();
     });
-    fireEvent.click(screen.getByLabelText('Bibliotek'));
+    fireEvent.click(screen.getByLabelText('Tillbaka'));
     await waitFor(() => {
       expect(screen.getByPlaceholderText('Sök noter eller stämma...')).toBeTruthy();
     });
@@ -1488,5 +1495,502 @@ describe('App F6 2-finger gesture transitions & F7 scroll-mode multi-page annota
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerW });
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerH });
     }
+  });
+});
+
+describe('App navigation state preservation & global contextmenu suppression', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    cleanup();
+  });
+
+  function setupNavigationMocks(
+    scoresList: ScoreRecord[],
+    setlistsList: Setlist[] = [],
+    fakePageCount = 2,
+  ) {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+
+    vi.spyOn(tauriApi, 'getSettings').mockResolvedValue(DEFAULT_APP_SETTINGS);
+    vi.spyOn(tauriApi, 'saveSettings').mockImplementation(async (s) => s);
+    vi.spyOn(tauriApi, 'listLibraryFolders').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'listScores').mockResolvedValue(scoresList);
+    vi.spyOn(tauriApi, 'listSetlists').mockResolvedValue(setlistsList);
+    vi.spyOn(tauriApi, 'listBookmarks').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'readPdfBytes').mockResolvedValue(new Uint8Array([1, 2, 3]));
+    vi.spyOn(tauriApi, 'setWakeLock').mockResolvedValue(true);
+    vi.spyOn(tauriApi, 'updateScoreMetadata').mockImplementation(
+      async (id, patch) => {
+        const base = scoresList.find((s) => s.id === id) ?? scoresList[0];
+        return { ...base, ...patch };
+      },
+    );
+    vi.spyOn(tauriApi, 'getPageAnnotations').mockImplementation(async (scoreId, pageNum) => ({
+      scoreId,
+      pageNum,
+      layers: [{ id: 'default', name: 'Anteckningar', visible: true }],
+      items: [],
+      updatedAt: '',
+    }));
+    vi.spyOn(pdfModule, 'loadPdfDocument').mockResolvedValue(
+      makeFakePdfDoc(fakePageCount) as unknown as pdfModule.PdfScoreDocument,
+    );
+  }
+
+  it('preserves Spellistor tab and selected setlist when returning via Tillbaka', async () => {
+    const scoreA: ScoreRecord = {
+      ...SAMPLE_SCORE,
+      id: 'score-1',
+      title: 'Aftonbön',
+    };
+    const scoreB: ScoreRecord = {
+      ...SAMPLE_SCORE,
+      id: 'score-2',
+      title: 'Stilla natt',
+      filename: 'stilla.pdf',
+    };
+    const setlist1: Setlist = {
+      id: 'sl-1',
+      name: 'Vårkonsert',
+      createdAt: '2026-10-01T10:00:00Z',
+      items: [{ scoreId: 'score-1', position: 0 }],
+    };
+    const setlist2: Setlist = {
+      id: 'sl-2',
+      name: 'Julkonsert',
+      createdAt: '2026-11-01T10:00:00Z',
+      items: [{ scoreId: 'score-2', position: 0 }],
+    };
+
+    setupNavigationMocks([scoreA, scoreB], [setlist1, setlist2]);
+    const { container } = render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Aftonbön').length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /Spellistor/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Julkonsert')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText('Julkonsert'));
+    await waitFor(() => {
+      expect(
+        container.querySelector('.setlist-detail-title')?.textContent,
+      ).toBe('Julkonsert');
+    });
+
+    const itemBtn = container.querySelector('.setlist-item-info') as HTMLButtonElement;
+    expect(itemBtn.textContent).toContain('Stilla natt');
+    await act(async () => {
+      fireEvent.click(itemBtn);
+    });
+
+    act(() => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Tillbaka')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByLabelText('Tillbaka'));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('tab', { name: /Spellistor/i }).getAttribute('aria-selected'),
+      ).toBe('true');
+    });
+    expect(container.querySelector('.setlist-detail-title')?.textContent).toBe('Julkonsert');
+    expect(container.querySelector('.setlist-nav-item.is-selected')?.textContent).toContain(
+      'Julkonsert',
+    );
+  });
+
+  it('preserves Bibliotek search query, filter, and sort when returning via Tillbaka', async () => {
+    const score1: ScoreRecord = {
+      ...SAMPLE_SCORE,
+      id: 'score-1',
+      title: 'Aftonbön',
+      pageCount: 2,
+      favorite: true,
+      tags: ['Bas'],
+      lastOpenedAt: '2026-11-22T12:00:00Z',
+    };
+    const score2: ScoreRecord = {
+      ...SAMPLE_SCORE,
+      id: 'score-2',
+      title: 'Bred dina vida vingar',
+      filename: 'bred.pdf',
+      pageCount: 6,
+      favorite: true,
+      tags: ['Bas'],
+      lastOpenedAt: '2026-11-20T12:00:00Z',
+    };
+    const score3: ScoreRecord = {
+      ...SAMPLE_SCORE,
+      id: 'score-3',
+      title: 'Cantate Domino',
+      filename: 'cantate.pdf',
+      pageCount: 4,
+      favorite: false,
+      tags: ['Kör'],
+      lastOpenedAt: null,
+    };
+
+    setupNavigationMocks([score1, score2, score3], [], 6);
+    const { container } = render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Aftonbön').length).toBeGreaterThan(0);
+    });
+
+    const searchInput = screen.getByPlaceholderText(
+      'Sök noter eller stämma...',
+    ) as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: 'Bas' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Filtrera/i }));
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Favoriter' }));
+
+    fireEvent.click(screen.getByRole('button', { name: /Sortera/i }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Sidantal' }));
+    fireEvent.click(screen.getByLabelText('Stigande'));
+
+    const getVisibleTitles = () =>
+      Array.from(container.querySelectorAll('.score-list .score-card-title')).map(
+        (el) => el.textContent,
+      );
+    expect(getVisibleTitles()).toEqual(['Bred dina vida vingar', 'Aftonbön']);
+
+    await act(async () => {
+      fireEvent.click(container.querySelector('.score-list .score-card-open')!);
+    });
+
+    act(() => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Tillbaka')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByLabelText('Tillbaka'));
+
+    await waitFor(() => {
+      expect(
+        (screen.getByPlaceholderText('Sök noter eller stämma...') as HTMLInputElement).value,
+      ).toBe('Bas');
+    });
+    expect(container.querySelector('.sort-filter-badge')?.textContent).toBe('1');
+    expect(screen.getByLabelText('Fallande')).toBeTruthy();
+    expect(getVisibleTitles()).toEqual(['Bred dina vida vingar', 'Aftonbön']);
+  });
+
+  it('suppresses global contextmenu on non-editable UI elements while allowing it on input and textarea', async () => {
+    setupNavigationMocks([SAMPLE_SCORE]);
+    const { container } = render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Aftonbön').length).toBeGreaterThan(0);
+    });
+
+    const brandTitle = container.querySelector('.library-brand-title') as HTMLElement;
+    const nonEditableEvt = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+    });
+    brandTitle.dispatchEvent(nonEditableEvt);
+    expect(nonEditableEvt.defaultPrevented).toBe(true);
+
+    const searchInput = screen.getByPlaceholderText('Sök noter eller stämma...');
+    const inputEvt = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+    });
+    searchInput.dispatchEvent(inputEvt);
+    expect(inputEvt.defaultPrevented).toBe(false);
+
+    const textarea = document.createElement('textarea');
+    container.appendChild(textarea);
+    const textareaEvt = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+    });
+    textarea.dispatchEvent(textareaEvt);
+    expect(textareaEvt.defaultPrevented).toBe(false);
+  });
+});
+
+describe('App R5 full app-wide settings & lifecycle clobber protection', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    cleanup();
+  });
+
+  it('hydrates persisted Spellistor tab & selectedSetlistId even when listSetlists() resolves slowly, with zero spurious mount saves', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+
+    const setlist1: Setlist = {
+      id: 'sl-1',
+      name: 'Vårkonsert',
+      createdAt: '2026-10-01T10:00:00Z',
+      items: [{ scoreId: 'score-1', position: 0 }],
+    };
+    const setlist2: Setlist = {
+      id: 'sl-2',
+      name: 'Julkonsert',
+      createdAt: '2026-11-01T10:00:00Z',
+      items: [{ scoreId: 'score-1', position: 0 }],
+    };
+
+    let resolveSetlists!: (val: Setlist[]) => void;
+    const setlistsPromise = new Promise<Setlist[]>((resolve) => {
+      resolveSetlists = resolve;
+    });
+
+    vi.spyOn(tauriApi, 'getSettings').mockResolvedValue({
+      ...DEFAULT_APP_SETTINGS,
+      libraryNavigation: {
+        ...DEFAULT_APP_SETTINGS.libraryNavigation,
+        activeTab: 'setlists',
+        selectedSetlistId: 'sl-2',
+      },
+    });
+    const saveSettingsSpy = vi
+      .spyOn(tauriApi, 'saveSettings')
+      .mockImplementation(async (s) => s);
+    vi.spyOn(tauriApi, 'listLibraryFolders').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'listScores').mockResolvedValue([SAMPLE_SCORE]);
+    vi.spyOn(tauriApi, 'listSetlists').mockReturnValue(setlistsPromise);
+
+    const onSelectedChange = vi.fn();
+    const { rerender: rerenderSetlistView } = render(
+      <I18nProvider language="sv">
+        <SetlistView
+          setlists={[]}
+          scores={[SAMPLE_SCORE]}
+          settings={DEFAULT_APP_SETTINGS}
+          onSetlistsChange={vi.fn()}
+          onOpenSetlist={vi.fn()}
+          selectedSetlistId="sl-2"
+          onSelectedSetlistIdChange={onSelectedChange}
+        />
+      </I18nProvider>,
+    );
+    // Controlled selectedSetlistId must NOT be wiped to null while setlists = [] before load
+    expect(onSelectedChange).not.toHaveBeenCalled();
+
+    rerenderSetlistView(
+      <I18nProvider language="sv">
+        <SetlistView
+          setlists={[setlist1, setlist2]}
+          scores={[SAMPLE_SCORE]}
+          settings={DEFAULT_APP_SETTINGS}
+          onSetlistsChange={vi.fn()}
+          onOpenSetlist={vi.fn()}
+          selectedSetlistId="sl-2"
+          onSelectedSetlistIdChange={onSelectedChange}
+        />
+      </I18nProvider>,
+    );
+    expect(onSelectedChange).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: 'Julkonsert' })).toBeTruthy();
+    cleanup();
+
+    const { container } = render(<App />);
+
+    // Setlists have not resolved yet; selectedSetlistId must NOT be wiped!
+    expect(saveSettingsSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveSetlists([setlist1, setlist2]);
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('tab', { name: /Spellistor/i }).getAttribute('aria-selected'),
+      ).toBe('true');
+      expect(container.querySelector('.setlist-detail-title')?.textContent).toBe(
+        'Julkonsert',
+      );
+    });
+    expect(saveSettingsSpy).not.toHaveBeenCalled();
+  });
+
+  it('stops metronome & piano safely on Tillbaka without clobbering audible/hold preferences, and re-hydrates libraryNavigation on backup restore', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+
+    const scoreNoTempo: ScoreRecord = {
+      ...SAMPLE_SCORE,
+      savedBpm: null,
+      savedTimeSignature: null,
+    };
+
+    const initialSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      metronomePreferences: {
+        bpm: 118,
+        timeSignature: '3/4' as const,
+        audible: true,
+        volume: 0.55,
+        collapsed: false,
+      },
+      pianoPreferences: {
+        startMidi: 48,
+        volume: 0.6,
+        hold: true,
+        collapsed: false,
+      },
+    };
+
+    const getSettingsSpy = vi
+      .spyOn(tauriApi, 'getSettings')
+      .mockResolvedValue(initialSettings);
+    const saveSettingsSpy = vi
+      .spyOn(tauriApi, 'saveSettings')
+      .mockImplementation(async (s) => s);
+    vi.spyOn(tauriApi, 'listLibraryFolders').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'listScores').mockResolvedValue([scoreNoTempo]);
+    vi.spyOn(tauriApi, 'listSetlists').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'listBookmarks').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'readPdfBytes').mockResolvedValue(new Uint8Array([1, 2, 3]));
+    vi.spyOn(tauriApi, 'setWakeLock').mockResolvedValue(true);
+    vi.spyOn(tauriApi, 'updateScoreMetadata').mockResolvedValue(scoreNoTempo);
+    vi.spyOn(tauriApi, 'getPageAnnotations').mockResolvedValue({
+      scoreId: 'score-1',
+      pageNum: 1,
+      layers: [{ id: 'default', name: 'Anteckningar', visible: true }],
+      items: [],
+      updatedAt: '',
+    });
+    vi.spyOn(pdfModule, 'loadPdfDocument').mockResolvedValue(
+      makeFakePdfDoc(2) as unknown as pdfModule.PdfScoreDocument,
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Aftonbön').length).toBeGreaterThan(0);
+    });
+
+    // Open score -> Metronome -> Piano -> return via Tillbaka -> reopen score & tools
+    await act(async () => {
+      fireEvent.click(screen.getByText('Fortsätt läsa', { selector: '.resume-eyebrow' }));
+    });
+    act(() => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Metronom')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText('Metronom'));
+    expect(screen.getByText('118')).toBeTruthy();
+    expect(screen.getByText('Ljud på')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Startton / Piano'));
+    expect(screen.getByText('C3 – G4')).toBeTruthy();
+    expect(
+      screen.getByText('Håll ton / Ackord').closest('button')!.getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    // Return to library via Tillbaka
+    fireEvent.click(screen.getByLabelText('Tillbaka'));
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText('Sök noter eller stämma...')).toBeTruthy();
+    });
+    expect(saveSettingsSpy).not.toHaveBeenCalled();
+
+    // Reopen score -> Metronome audible=true and Piano hold=true must STILL be active
+    await act(async () => {
+      fireEvent.click(screen.getByText('Fortsätt läsa', { selector: '.resume-eyebrow' }));
+    });
+    act(() => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Metronom')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText('Metronom'));
+    expect(screen.getByText('Ljud på')).toBeTruthy();
+    fireEvent.click(screen.getByText('Startton / Piano'));
+    expect(
+      screen.getByText('Håll ton / Ackord').closest('button')!.getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    // Back to library -> restore backup with custom libraryNavigation -> must re-hydrate libraryNavState
+    fireEvent.click(screen.getByLabelText('Tillbaka'));
+    await waitFor(() => {
+      expect(screen.getByLabelText('Inställningar')).toBeTruthy();
+    });
+
+    const restoredSettings = {
+      ...initialSettings,
+      libraryNavigation: {
+        ...DEFAULT_APP_SETTINGS.libraryNavigation,
+        searchQuery: 'Kör',
+        librarySort: { field: 'pages' as const, dir: 'desc' as const },
+        libraryFilters: {
+          ...DEFAULT_APP_SETTINGS.libraryNavigation.libraryFilters,
+          favorites: true,
+        },
+      },
+    };
+    getSettingsSpy.mockResolvedValueOnce(restoredSettings);
+    vi.spyOn(tauriApi, 'openTextFileWithDialog').mockResolvedValue('{"version":1}');
+    vi.spyOn(tauriApi, 'importBackupJson').mockResolvedValue({
+      scoresUpdated: 1,
+      annotationsRestored: 0,
+    });
+
+    fireEvent.click(screen.getByLabelText('Inställningar'));
+    await act(async () => {
+      fireEvent.click(screen.getByText('Återställ anteckningar'));
+    });
+    fireEvent.click(screen.getByLabelText('Stäng'));
+
+    await waitFor(() => {
+      expect(
+        (screen.getByPlaceholderText('Sök noter eller stämma...') as HTMLInputElement).value,
+      ).toBe('Kör');
+    });
+    expect(screen.getByLabelText('Fallande')).toBeTruthy();
+  });
+
+  it('debounces searchQuery and flushes pending save on unmount', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+
+    vi.spyOn(tauriApi, 'getSettings').mockResolvedValue(DEFAULT_APP_SETTINGS);
+    const saveSettingsSpy = vi
+      .spyOn(tauriApi, 'saveSettings')
+      .mockImplementation(async (s) => s);
+    vi.spyOn(tauriApi, 'listLibraryFolders').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'listScores').mockResolvedValue([SAMPLE_SCORE]);
+    vi.spyOn(tauriApi, 'listSetlists').mockResolvedValue([]);
+
+    const { unmount } = render(<App />);
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText('Sök noter eller stämma...')).toBeTruthy();
+    });
+
+    const input = screen.getByPlaceholderText('Sök noter eller stämma...');
+    fireEvent.change(input, { target: { value: 'A' } });
+    fireEvent.change(input, { target: { value: 'Af' } });
+    fireEvent.change(input, { target: { value: 'Aft' } });
+
+    // Debounced: not yet saved immediately after typing
+    expect(saveSettingsSpy).not.toHaveBeenCalled();
+
+    // Unmounting flushes the pending searchQuery immediately
+    unmount();
+    expect(saveSettingsSpy).toHaveBeenCalledTimes(1);
+    expect(saveSettingsSpy.mock.calls[0][0].libraryNavigation.searchQuery).toBe('Aft');
   });
 });

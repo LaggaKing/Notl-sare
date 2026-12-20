@@ -32,6 +32,7 @@ import {
   type AnnotationToolState,
 } from './geometry';
 import { getAnnotationTranslations } from './i18n';
+import { Tooltip } from '../common';
 import { renderStampPrimitives } from './StampPalette';
 import { getStampDefinition } from './stamps';
 
@@ -667,7 +668,7 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
           }
           const pts = interaction.item.points;
           const last = pts[pts.length - 1];
-          if (!last || Math.hypot(norm.x - last.x, norm.y - last.y) >= 0.0012) {
+          if (!last || Math.hypot(norm.x - last.x, norm.y - last.y) >= 0.0005) {
             const nextItem: StrokeAnnotation = {
               ...interaction.item,
               points: [
@@ -1049,7 +1050,6 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
         fontSize: TEXT_SIZE_PRESETS[toolState.textSize],
         color: toolState.textColor,
         opacity: resolveOpacityValue(toolState.textOpacity, 1),
-        bgColor: '#fcfbf7',
       };
       commitPageChange([...pageAnnotations.items, newText], targetLayerId);
     }
@@ -1254,38 +1254,18 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
 
   const renderText = (item: TextAnnotation) => {
     const fontSizeSvg = item.fontSize * VB_WIDTH;
-    const { width, height, lines, lineHeightNormY } = estimateTextMetrics(
+    const { lines, lineHeightNormY } = estimateTextMetrics(
       item,
       pageAspect
     );
     const xSvg = item.position.x * VB_WIDTH;
     const ySvg = item.position.y * vbHeight;
-    const boxW = width * VB_WIDTH;
-    const boxH = height * vbHeight;
     const lineHeightSvg = lineHeightNormY * vbHeight;
-    const padX = fontSizeSvg * 0.25;
     const textColor = sanitizeAnnotationColor(item.color);
     const textOpacity = resolveAnnotationOpacity(item);
-    const bgColor = item.bgColor
-      ? sanitizeAnnotationColor(item.bgColor, '#fcfbf7')
-      : undefined;
 
     return (
       <g key={item.id} opacity={textOpacity}>
-        {bgColor && (
-          <rect
-            x={xSvg - padX}
-            y={ySvg}
-            width={boxW}
-            height={boxH}
-            rx={fontSizeSvg * 0.22}
-            fill={bgColor}
-            fillOpacity={0.9}
-            stroke={textColor}
-            strokeOpacity={0.22}
-            strokeWidth={1.2}
-          />
-        )}
         {lines.map((line, idx) => (
           <text
             key={idx}
@@ -1389,112 +1369,166 @@ export const AnnotationCanvas: React.FC<AnnotationCanvasProps> = ({
             }}
           />
 
-          <button
-            type="button"
-            className="notl-sare-selection-handle notl-sare-selection-handle--delete"
+          <div
             style={{
+              position: 'absolute',
               left: `${clamp01(selectedBounds.maxX) * 100}%`,
               top: `${clamp01(selectedBounds.minY) * 100}%`,
+              transform: 'translate(-50%, -50%)',
+              zIndex: 8,
             }}
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={handleDeleteSelected}
-            aria-label={t.actions.deleteItem}
-            title={t.actions.deleteItem}
           >
-            <Trash2 size={20} />
-          </button>
+            <Tooltip content={t.actions.deleteItem}>
+              <button
+                type="button"
+                className="notl-sare-selection-handle notl-sare-selection-handle--delete"
+                style={{ position: 'static', transform: 'none' }}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={handleDeleteSelected}
+                aria-label={t.actions.deleteItem}
+              >
+                <Trash2 size={20} />
+              </button>
+            </Tooltip>
+          </div>
 
           {selectedItem.kind === 'stamp' && (
-            <button
-              type="button"
-              className="notl-sare-selection-handle notl-sare-selection-handle--resize"
+            <div
               style={{
+                position: 'absolute',
                 left: `${clamp01(selectedBounds.maxX) * 100}%`,
                 top: `${clamp01(selectedBounds.maxY) * 100}%`,
+                transform: 'translate(-50%, -50%)',
+                zIndex: 8,
               }}
-              onPointerDown={(e) => handleResizeHandlePointerDown(e, selectedItem)}
-              aria-label={t.actions.resizeStamp}
-              title={t.actions.resizeStamp}
             >
-              <Maximize2 size={18} />
-            </button>
+              <Tooltip content={t.actions.resizeStamp}>
+                <button
+                  type="button"
+                  className="notl-sare-selection-handle notl-sare-selection-handle--resize"
+                  style={{ position: 'static', transform: 'none' }}
+                  onPointerDown={(e) => handleResizeHandlePointerDown(e, selectedItem)}
+                  aria-label={t.actions.resizeStamp}
+                >
+                  <Maximize2 size={18} />
+                </button>
+              </Tooltip>
+            </div>
           )}
 
           {selectedItem.kind === 'text' && (
-            <button
-              type="button"
-              className="notl-sare-selection-handle notl-sare-selection-handle--edit"
+            <div
               style={{
+                position: 'absolute',
                 left: `${clamp01(selectedBounds.minX) * 100}%`,
                 top: `${clamp01(selectedBounds.minY) * 100}%`,
+                transform: 'translate(-50%, -50%)',
+                zIndex: 8,
               }}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                setTextEditor({
-                  itemId: selectedItem.id,
-                  position: selectedItem.position,
-                  text: selectedItem.text,
-                });
-              }}
-              aria-label={t.actions.editText}
-              title={t.actions.editText}
             >
-              <Pencil size={18} />
-            </button>
+              <Tooltip content={t.actions.editText}>
+                <button
+                  type="button"
+                  className="notl-sare-selection-handle notl-sare-selection-handle--edit"
+                  style={{ position: 'static', transform: 'none' }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setTextEditor({
+                      itemId: selectedItem.id,
+                      position: selectedItem.position,
+                      text: selectedItem.text,
+                    });
+                  }}
+                  aria-label={t.actions.editText}
+                >
+                  <Pencil size={18} />
+                </button>
+              </Tooltip>
+            </div>
           )}
         </div>
       )}
 
       {/* Inline floating text popover */}
-      {active && textEditor && (
-        <div
-          className="notl-sare-text-popover"
-          style={{
-            left: `${Math.min(62, Math.max(3, textEditor.position.x * 100))}%`,
-            top: `${Math.min(72, Math.max(4, textEditor.position.y * 100))}%`,
-          }}
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <textarea
-            ref={textInputRef}
-            className="notl-sare-text-popover-input"
-            rows={2}
-            value={textEditor.text}
-            placeholder={t.textEditor.placeholder}
-            aria-label={t.textEditor.title}
-            onChange={(e) =>
-              setTextEditor((prev) => (prev ? { ...prev, text: e.target.value } : null))
-            }
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                handleSaveTextEditor();
-              } else if (e.key === 'Escape') {
-                e.stopPropagation();
-                setTextEditor(null);
-              }
+      {active && textEditor && (() => {
+        const margin = 8;
+        const popW = Math.min(280, Math.max(160, measuredSize.width - margin * 2));
+        const popH = 152;
+        const leftPx = Math.max(
+          margin,
+          Math.min(
+            Math.max(margin, measuredSize.width - popW - margin),
+            textEditor.position.x * measuredSize.width,
+          ),
+        );
+        const topPx = Math.max(
+          margin,
+          Math.min(
+            Math.max(margin, measuredSize.height - popH - margin),
+            textEditor.position.y * measuredSize.height,
+          ),
+        );
+        const editingTextItem = textEditor.itemId
+          ? pageAnnotations.items.find(
+              (item): item is TextAnnotation =>
+                item.id === textEditor.itemId && item.kind === 'text',
+            )
+          : undefined;
+        const editorColor = sanitizeAnnotationColor(
+          editingTextItem?.color ?? toolState.textColor,
+        );
+        return (
+          <div
+            className="notl-sare-text-popover"
+            style={{
+              left: `${Math.round(leftPx)}px`,
+              top: `${Math.round(topPx)}px`,
+              width: `${Math.round(popW)}px`,
             }}
-          />
-          <div className="notl-sare-text-popover-actions">
-            <button
-              type="button"
-              className="notl-sare-btn-secondary"
-              onClick={() => setTextEditor(null)}
-            >
-              {t.actions.cancel}
-            </button>
-            <button
-              type="button"
-              className="notl-sare-btn-primary"
-              onClick={handleSaveTextEditor}
-            >
-              {t.actions.save}
-            </button>
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <textarea
+              ref={textInputRef}
+              className="notl-sare-text-popover-input"
+              style={{ color: editorColor }}
+              rows={2}
+              value={textEditor.text}
+              placeholder={t.textEditor.placeholder}
+              aria-label={t.textEditor.title}
+              onChange={(e) =>
+                setTextEditor((prev) => (prev ? { ...prev, text: e.target.value } : null))
+              }
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSaveTextEditor();
+                } else if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  setTextEditor(null);
+                }
+              }}
+            />
+            <div className="notl-sare-text-popover-actions">
+              <button
+                type="button"
+                className="notl-sare-btn-secondary"
+                onClick={() => setTextEditor(null)}
+              >
+                {t.actions.cancel}
+              </button>
+              <button
+                type="button"
+                className="notl-sare-btn-primary"
+                onClick={handleSaveTextEditor}
+              >
+                {t.actions.save}
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

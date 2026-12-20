@@ -761,4 +761,178 @@ describe('M5 folder playlists, IPC wrappers, and backup setlist metadata', () =>
     expect(legacySl.sourceFolderPath ?? null).toBeNull();
     expect(legacySl.items).toHaveLength(1);
   });
+
+  it('normalizes, clamps, validates, and round-trips R5 AppSettings preferences with legacy fallback', async () => {
+    const defaults = await getSettings();
+    expect(defaults.libraryNavigation.activeTab).toBe('scores');
+    expect(defaults.libraryNavigation.setlistItemSort).toEqual({
+      field: 'position',
+      dir: 'asc',
+    });
+    expect(defaults.readerPreferences).toEqual({ zoomScale: 1, halfPageMode: null });
+    expect(defaults.annotationPreferences).toEqual({
+      showAllAnnotations: true,
+      activeLayerId: 'default',
+      toolbarCollapsed: false,
+    });
+    expect(defaults.metronomePreferences).toEqual({
+      bpm: 100,
+      timeSignature: '4/4',
+      audible: false,
+      volume: 0.7,
+      collapsed: false,
+    });
+    expect(defaults.pianoPreferences).toEqual({
+      startMidi: 36,
+      volume: 0.75,
+      hold: false,
+      collapsed: false,
+    });
+
+    // Normalization clamps out-of-range values and truncates oversized searchQuery
+    const saved = await saveSettings({
+      ...defaults,
+      libraryNavigation: {
+        ...defaults.libraryNavigation,
+        activeTab: 'setlists',
+        selectedSetlistId: 'sl-99',
+        searchQuery: 'x'.repeat(240),
+        librarySort: { field: 'bpm', dir: 'desc' },
+        libraryFilters: {
+          favorites: true,
+          recent: true,
+          hasPitch: true,
+          hasBpm: false,
+          tags: ['Bas', 'Bas', ''],
+          folders: ['2026-12 julkonsert'],
+        },
+        setlistSort: { field: 'count', dir: 'desc' },
+        setlistFilters: { source: 'folder', emptiness: 'non_empty' },
+        setlistItemSort: { field: 'title', dir: 'desc' },
+        setlistItemFilters: {
+          favorites: true,
+          hasPitch: false,
+          hasBpm: true,
+          tags: ['Jul'],
+        },
+      },
+      readerPreferences: { zoomScale: 9.2, halfPageMode: true },
+      annotationPreferences: {
+        showAllAnnotations: false,
+        activeLayerId: 'layer-2',
+        toolbarCollapsed: true,
+      },
+      metronomePreferences: {
+        bpm: 15,
+        timeSignature: '6/8',
+        audible: true,
+        volume: 1.8,
+        collapsed: true,
+      },
+      pianoPreferences: {
+        startMidi: 90,
+        volume: -0.4,
+        hold: true,
+        collapsed: true,
+      },
+    });
+
+    expect(saved.libraryNavigation.searchQuery).toHaveLength(200);
+    expect(saved.libraryNavigation.libraryFilters.tags).toEqual(['Bas']);
+    expect(saved.readerPreferences).toEqual({ zoomScale: 4, halfPageMode: true });
+    expect(saved.annotationPreferences).toEqual({
+      showAllAnnotations: false,
+      activeLayerId: 'layer-2',
+      toolbarCollapsed: true,
+    });
+    expect(saved.metronomePreferences).toEqual({
+      bpm: 30,
+      timeSignature: '6/8',
+      audible: true,
+      volume: 1,
+      collapsed: true,
+    });
+    expect(saved.pianoPreferences).toEqual({
+      startMidi: 72,
+      volume: 0,
+      hold: true,
+      collapsed: true,
+    });
+
+    // Portable backup export resets transient activeTab/selectedSetlistId while keeping sort/filters/prefs
+    const backup = await exportBackupJson();
+    await window.__NOTL_SARE_TEST_API__?.resetBrowserStore();
+    await importBackupJson(backup);
+
+    const restored = await getSettings();
+    expect(restored.libraryNavigation.activeTab).toBe('scores');
+    expect(restored.libraryNavigation.selectedSetlistId).toBeNull();
+    expect(restored.libraryNavigation.librarySort).toEqual({ field: 'bpm', dir: 'desc' });
+    expect(restored.libraryNavigation.setlistItemSort).toEqual({ field: 'title', dir: 'desc' });
+    expect(restored.libraryNavigation.setlistFilters).toEqual({
+      source: 'folder',
+      emptiness: 'non_empty',
+    });
+    expect(restored.readerPreferences).toEqual({ zoomScale: 4, halfPageMode: true });
+    expect(restored.annotationPreferences).toEqual({
+      showAllAnnotations: false,
+      activeLayerId: 'layer-2',
+      toolbarCollapsed: true,
+    });
+    expect(restored.metronomePreferences).toEqual({
+      bpm: 30,
+      timeSignature: '6/8',
+      audible: true,
+      volume: 1,
+      collapsed: true,
+    });
+    expect(restored.pianoPreferences).toEqual({
+      startMidi: 72,
+      volume: 0,
+      hold: true,
+      collapsed: true,
+    });
+
+    // Rejects invalid enum/type in new R5 settings without mutating existing store
+    await expect(
+      importBackupJson(
+        JSON.stringify({
+          version: 1,
+          settings: {
+            ...restored,
+            libraryNavigation: { setlistItemSort: { field: 'tempo_invalid', dir: 'asc' } },
+          },
+          scores: [],
+        }),
+      ),
+    ).rejects.toThrow(/setlistItemSort/i);
+
+    await expect(
+      importBackupJson(
+        JSON.stringify({
+          version: 1,
+          settings: {
+            ...restored,
+            metronomePreferences: { timeSignature: '7/8' },
+          },
+          scores: [],
+        }),
+      ),
+    ).rejects.toThrow(/timeSignature/i);
+
+    await expect(
+      importBackupJson(
+        JSON.stringify({
+          version: 1,
+          settings: {
+            ...restored,
+            readerPreferences: { zoomScale: 'big' },
+          },
+          scores: [],
+        }),
+      ),
+    ).rejects.toThrow(/zoomScale/i);
+
+    expect(await getSettings()).toEqual(restored);
+  });
 });

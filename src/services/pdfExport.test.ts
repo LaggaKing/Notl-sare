@@ -417,7 +417,7 @@ describe('F5: pdfExport per-item opacity and ExtGState verification', () => {
     expect(textMf[0].ca).toBeCloseTo(0.4, 4);
   });
 
-  it('scales text annotation background, border, and glyph opacity accurately including explicit 0', async () => {
+  it('exports pure transparent text annotations without background rectangle even when legacy bgColor is present', async () => {
     const plainText = await exportSingleItemAndReadExtGStates({
       kind: 'text',
       id: 'tx-plain',
@@ -430,10 +430,11 @@ describe('F5: pdfExport per-item opacity and ExtGState verification', () => {
     });
     expect(plainText).toHaveLength(1);
     expect(plainText[0].ca).toBeCloseTo(0.5, 4);
+    expect(plainText[0].CA).toBeUndefined();
 
-    const boxedText = await exportSingleItemAndReadExtGStates({
+    const legacyBgText = await exportSingleItemAndReadExtGStates({
       kind: 'text',
-      id: 'tx-boxed',
+      id: 'tx-legacy-bg',
       layerId: 'default',
       position: { x: 0.2, y: 0.3 },
       text: 'Andas!',
@@ -442,12 +443,11 @@ describe('F5: pdfExport per-item opacity and ExtGState verification', () => {
       bgColor: '#fcfbf7',
       opacity: 0.5,
     });
-    expect(boxedText).toHaveLength(2);
-    expect(boxedText[0].ca).toBeCloseTo(0.45, 4);
-    expect(boxedText[0].CA).toBeCloseTo(0.11, 4);
-    expect(boxedText[1].ca).toBeCloseTo(0.5, 4);
+    expect(legacyBgText).toHaveLength(1);
+    expect(legacyBgText[0].ca).toBeCloseTo(0.5, 4);
+    expect(legacyBgText[0].CA).toBeUndefined();
 
-    const zeroBoxedText = await exportSingleItemAndReadExtGStates({
+    const zeroOpacityText = await exportSingleItemAndReadExtGStates({
       kind: 'text',
       id: 'tx-zero',
       layerId: 'default',
@@ -458,8 +458,71 @@ describe('F5: pdfExport per-item opacity and ExtGState verification', () => {
       bgColor: '#fcfbf7',
       opacity: 0,
     });
-    expect(zeroBoxedText[0].ca).toBe(0);
-    expect(zeroBoxedText[0].CA).toBe(0);
-    expect(zeroBoxedText[1].ca).toBe(0);
+    expect(zeroOpacityText).toHaveLength(1);
+    expect(zeroOpacityText[0].ca).toBe(0);
+    expect(zeroOpacityText[0].CA).toBeUndefined();
+
+    // Verify exported PDF content stream contains text operators (Tj/TJ) and zero rectangle operators (re)
+    const doc = await PDFDocument.create();
+    doc.addPage([400, 600]);
+    const bytes = await exportAnnotatedPdf(await doc.save(), [
+      {
+        scoreId: 'transparent-text',
+        pageNum: 1,
+        layers: [{ id: 'default', name: 'Anteckningar', visible: true }],
+        items: [
+          {
+            kind: 'text',
+            id: 'tx-stream',
+            layerId: 'default',
+            position: { x: 0.2, y: 0.3 },
+            text: 'Andas!',
+            fontSize: 0.025,
+            color: '#141416',
+            bgColor: '#fcfbf7',
+          },
+        ],
+        updatedAt: '',
+      },
+    ]);
+    const reloaded = await PDFDocument.load(bytes);
+    const stream = extractContentStreamStrings(reloaded, 0);
+    expect(stream).toMatch(/\bTj\b|\bTJ\b/);
+    expect(stream).not.toMatch(/\bre\b/);
+  });
+
+  it('R3: exports sharp-corner pen strokes with exact line-to operators while preserving smooth curves on slurs', async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([500, 700]);
+    const bytes = await exportAnnotatedPdf(await doc.save(), [
+      {
+        scoreId: 'sharp-stroke-pdf',
+        pageNum: 1,
+        layers: [{ id: 'default', name: 'Anteckningar', visible: true }],
+        items: [
+          {
+            kind: 'stroke',
+            id: 'pen-sharp-m',
+            layerId: 'default',
+            tool: 'pen',
+            points: [
+              { x: 0.1, y: 0.3 },
+              { x: 0.1, y: 0.2 },
+              { x: 0.15, y: 0.27 },
+              { x: 0.2, y: 0.2 },
+              { x: 0.2, y: 0.3 },
+            ],
+            color: '#141416',
+            width: 0.004,
+          },
+        ],
+        updatedAt: '',
+      },
+    ]);
+    const reloaded = await PDFDocument.load(bytes);
+    const stream = extractContentStreamStrings(reloaded, 0);
+    // Sharp corners emit straight PDF line segments (l) and zero cubic curves (c)
+    expect(stream).toMatch(/\bl\b/);
+    expect(stream).not.toMatch(/\bc\b/);
   });
 });

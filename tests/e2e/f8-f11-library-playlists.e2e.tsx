@@ -151,10 +151,10 @@ function getCardBodyNonTitleText(card: HTMLElement): string {
 
 function getCardTitles(card: HTMLElement): string[] {
   const attrs: string[] = [];
-  const selfTitle = card.getAttribute('title');
-  if (selfTitle) attrs.push(selfTitle);
-  for (const el of Array.from(card.querySelectorAll('[title]'))) {
-    const t = el.getAttribute('title');
+  const selfTooltip = card.getAttribute('data-tooltip') ?? card.getAttribute('title');
+  if (selfTooltip) attrs.push(selfTooltip);
+  for (const el of Array.from(card.querySelectorAll('[data-tooltip], [title]'))) {
+    const t = el.getAttribute('data-tooltip') ?? el.getAttribute('title');
     if (t) attrs.push(t);
   }
   return attrs;
@@ -175,7 +175,8 @@ function findFolderPlaylistButton(container: HTMLElement): HTMLButtonElement | n
   const buttons = Array.from(scope.querySelectorAll('button')) as HTMLButtonElement[];
   return (
     buttons.find((btn) => {
-      const text = `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''} ${btn.getAttribute('title') ?? ''}`;
+      const tooltip = btn.getAttribute('data-tooltip') ?? btn.closest('[data-tooltip]')?.getAttribute('data-tooltip') ?? btn.getAttribute('title') ?? '';
+      const text = `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''} ${tooltip}`;
       return /från mapp|spellista från mapp|skapa från mapp|importera mapp|välj mapp|from folder/i.test(text) &&
         !/synka/i.test(text);
     }) ?? null
@@ -187,7 +188,8 @@ function findSyncFolderButton(container: HTMLElement): HTMLButtonElement | null 
   const buttons = Array.from(detail.querySelectorAll('button')) as HTMLButtonElement[];
   return (
     buttons.find((btn) => {
-      const text = `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''} ${btn.getAttribute('title') ?? ''}`;
+      const tooltip = btn.getAttribute('data-tooltip') ?? btn.closest('[data-tooltip]')?.getAttribute('data-tooltip') ?? btn.getAttribute('title') ?? '';
+      const text = `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''} ${tooltip}`;
       return /synka mapp|sync folder/i.test(text);
     }) ?? null
   );
@@ -288,7 +290,10 @@ describe('Tier 1 — F8: Home/Library Clipping Fix', () => {
     );
     expect(resumeHero!.querySelector('.resume-progress-track')).not.toBeNull();
     expect(controls!.querySelector('.search-box-input')).not.toBeNull();
-    expect(controls!.querySelector('.filter-chips-row')).not.toBeNull();
+    const sortFilter = controls!.querySelector('.sort-filter-controls');
+    expect(sortFilter).not.toBeNull();
+    expect(sortFilter!.textContent).toMatch(/Sortera/i);
+    expect(sortFilter!.textContent).toMatch(/Filtrera/i);
   });
 
   it('5. clicking .resume-hero opens the resumed score cleanly in the reader', async () => {
@@ -412,6 +417,25 @@ describe('Tier 2 — F8: Home/Library Clipping Fix (Boundaries)', () => {
     expect(container.querySelector('.library-controls')).not.toBeNull();
     expect(container.querySelectorAll('.score-card').length).toBe(30);
   });
+
+  it('6. library.css enforces SetlistView responsive grid containment and tablet/mobile stacking', () => {
+    const { libraryCss } = readAppStylesheets();
+    const sidebarDetailBodies = [
+      ...extractCssRuleBodies(libraryCss, '.setlist-sidebar'),
+      ...extractCssRuleBodies(libraryCss, '.setlist-detail'),
+    ].join(';\n');
+    expect(sidebarDetailBodies).toMatch(/\bmin-width\s*:\s*0\b/i);
+
+    const createInputBodies = extractCssRuleBodies(
+      libraryCss,
+      '.setlist-create-form input',
+    ).join(';\n');
+    expect(createInputBodies).toMatch(/\bmin-width\s*:\s*0\b/i);
+
+    expect(libraryCss).toMatch(
+      /@media\s*\(\s*max-width\s*:\s*900px\s*\)\s*\{[\s\S]*?\.setlists-layout\s*\{[^}]*grid-template-columns\s*:\s*(?:1fr|minmax\(0,\s*1fr\))/is,
+    );
+  });
 });
 
 // ===========================================================================
@@ -464,6 +488,12 @@ describe('Tier 1 — F9: Relative Folder Path Display, Tooltip & Search', () => 
     expect(card).not.toBeNull();
 
     expect(getCardTitles(card!)).toContain(fullPath);
+
+    const tooltipAnchor = card!.querySelector('[data-tooltip]') as HTMLElement | null;
+    expect(tooltipAnchor).not.toBeNull();
+    fireEvent.mouseEnter(tooltipAnchor!);
+    expect(screen.getByRole('tooltip').textContent).toContain(fullPath);
+    fireEvent.mouseLeave(tooltipAnchor!);
   });
 
   it('3. typing a folder name into library search input filters matching scores', () => {
@@ -1807,5 +1837,403 @@ describe('Tier 2 — F11: Auto-Import, Path/SHA-256 Matching & Folder Sync (Boun
     expect(linkedMeta.sourceFolderPath).toBe(`${SONERNA_ROOT_PATH}\\2026-12 julkonsert`);
     expect(linkedMeta.folderSyncMode).toBe('single');
     expect(linkedMeta.lastSyncedAt).toBe('2026-11-25T18:00:00.000Z');
+  });
+});
+
+describe('Library & Setlists Sort/Filter + Navigation Persistence E2E', () => {
+  it('supports sorting and multi-filtering in Bibliotek and inside a selected setlist (disabling ↑/↓ with tooltip)', async () => {
+    const pdfA = await createSamplePdfBytes(2, { title: 'Aftonbön', seed: 'afton' });
+    const pdfB = await createSamplePdfBytes(6, { title: 'Bröllopsmarsch', seed: 'brollop' });
+    const pdfC = await createSamplePdfBytes(4, { title: 'Choral Prelude', seed: 'choral' });
+
+    const scoreA = makeScore({
+      id: 'sf-a',
+      title: 'Aftonbön',
+      filename: 'Aftonbon.pdf',
+      filePath: `${SONERNA_ROOT_PATH}\\2025-12 julkonsert\\Aftonbon.pdf`,
+      sha256: sha256HexSync(pdfA),
+      pageCount: 2,
+      favorite: true,
+      tags: ['Bas', 'Jul'],
+      savedBpm: 72,
+      savedPitch: { midiNotes: [55] },
+      lastOpenedAt: '2026-12-01T10:00:00.000Z',
+    });
+    const scoreB = makeScore({
+      id: 'sf-b',
+      title: 'Bröllopsmarsch',
+      filename: 'Brollopsmarsch.pdf',
+      filePath: `${SONERNA_ROOT_PATH}\\2026-04 vårkonsert\\Brollopsmarsch.pdf`,
+      sha256: sha256HexSync(pdfB),
+      pageCount: 6,
+      favorite: true,
+      tags: ['Tenor'],
+      savedBpm: 120,
+      savedPitch: null,
+      lastOpenedAt: null,
+    });
+    const scoreC = makeScore({
+      id: 'sf-c',
+      title: 'Choral Prelude',
+      filename: 'Choral.pdf',
+      filePath: `${SONERNA_ROOT_PATH}\\2025-12 julkonsert\\Choral.pdf`,
+      sha256: sha256HexSync(pdfC),
+      pageCount: 4,
+      favorite: false,
+      tags: ['Bas'],
+      savedBpm: null,
+      savedPitch: { midiNotes: [52] },
+      lastOpenedAt: '2026-12-03T10:00:00.000Z',
+    });
+
+    const setlists: Setlist[] = [
+      {
+        id: 'sl-konsert',
+        name: 'Vinterkonsert',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        items: [
+          { scoreId: scoreC.id, position: 0 },
+          { scoreId: scoreA.id, position: 1 },
+          { scoreId: scoreB.id, position: 2 },
+        ],
+      },
+      {
+        id: 'sl-tom',
+        name: 'Tom lista',
+        createdAt: '2026-12-02T00:00:00.000Z',
+        items: [],
+      },
+    ];
+
+    const files = new Map<string, Uint8Array>([
+      ['2025-12 julkonsert/Aftonbon.pdf', pdfA],
+      ['2026-04 vårkonsert/Brollopsmarsch.pdf', pdfB],
+      ['2025-12 julkonsert/Choral.pdf', pdfC],
+    ]);
+
+    trackMock(
+      installTauriIpcMock({
+        tree: { rootPath: SONERNA_ROOT_PATH, files, nonPdfFiles: [] },
+        initialScores: [scoreA, scoreB, scoreC],
+        initialFolders: [
+          { id: 'f-root', path: SONERNA_ROOT_PATH, addedAt: '2026-12-01T00:00:00.000Z' },
+        ],
+        initialSetlists: setlists,
+      }),
+    );
+
+    const { container } = await renderAppReady({ pageCount: 2 });
+
+    const libraryControls = container.querySelector('.library-controls')!;
+    const cardTitles = () =>
+      Array.from(container.querySelectorAll('.score-card-title')).map((el) => el.textContent);
+
+    // Default sort is title asc
+    expect(cardTitles()).toEqual(['Aftonbön', 'Bröllopsmarsch', 'Choral Prelude']);
+
+    // Sort by pages descending
+    const libSortBtn = libraryControls.querySelectorAll('.sort-filter-btn')[0];
+    fireEvent.click(libSortBtn);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Sidantal' }));
+    fireEvent.click(libraryControls.querySelector('.sort-filter-dir-btn')!);
+    expect(cardTitles()).toEqual(['Bröllopsmarsch', 'Choral Prelude', 'Aftonbön']);
+
+    // Multi-filter in Bibliotek: Favoriter + Har startton -> only Aftonbön matches
+    const libFilterBtn = libraryControls.querySelectorAll('.sort-filter-btn')[1];
+    fireEvent.click(libFilterBtn);
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Favoriter' }));
+    expect(cardTitles()).toEqual(['Bröllopsmarsch', 'Aftonbön']);
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Har startton' }));
+    expect(cardTitles()).toEqual(['Aftonbön']);
+
+    // Clear filters restores all 3 scores
+    fireEvent.click(libraryControls.querySelector('.sort-filter-clear-btn')!);
+    expect(cardTitles()).toEqual(['Bröllopsmarsch', 'Choral Prelude', 'Aftonbön']);
+
+    // Switch to Spellistor tab and verify setlist detail sort/filter + disabled ↑/↓ tooltip
+    await openSetlistsTab(container);
+    const detail = container.querySelector('.setlist-detail')!;
+    const setlistItemTitles = () =>
+      Array.from(detail.querySelectorAll('.setlist-item-title')).map((el) => el.textContent);
+
+    expect(setlistItemTitles()).toEqual(['Choral Prelude', 'Aftonbön', 'Bröllopsmarsch']);
+
+    // Sort setlist items by title -> Aftonbön, Bröllopsmarsch, Choral Prelude
+    const detailSortBtn = detail.querySelectorAll('.sort-filter-btn')[0];
+    fireEvent.click(detailSortBtn);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Titel' }));
+    expect(setlistItemTitles()).toEqual(['Aftonbön', 'Bröllopsmarsch', 'Choral Prelude']);
+
+    // Verify ↑/↓ buttons are disabled and hovering shows reorderDisabledTooltip
+    const moveUpBtns = screen.getAllByLabelText('Flytta upp') as HTMLButtonElement[];
+    const moveDownBtns = screen.getAllByLabelText('Flytta ner') as HTMLButtonElement[];
+    expect(moveUpBtns.every((b) => b.disabled)).toBe(true);
+    expect(moveDownBtns.every((b) => b.disabled)).toBe(true);
+
+    const disabledAnchor = moveUpBtns[0].closest('[data-tooltip]') as HTMLElement;
+    fireEvent.mouseEnter(disabledAnchor);
+    expect(screen.getByRole('tooltip').textContent).toContain(
+      'Ändra ordning är inaktiverat medan sortering eller filtrering är aktiv.',
+    );
+    fireEvent.mouseLeave(disabledAnchor);
+
+    // Filter setlist items by Favoriter + Har tempo -> Aftonbön and Bröllopsmarsch, then + tag Bas -> Aftonbön
+    const detailFilterBtn = detail.querySelectorAll('.sort-filter-btn')[1];
+    fireEvent.click(detailFilterBtn);
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Favoriter' }));
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Har tempo' }));
+    expect(setlistItemTitles()).toEqual(['Aftonbön', 'Bröllopsmarsch']);
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Bas' }));
+    expect(setlistItemTitles()).toEqual(['Aftonbön']);
+
+    // Clear setlist filters and restore Spellistans ordning -> ↑/↓ enabled again
+    fireEvent.click(detail.querySelector('.sort-filter-clear-btn')!);
+    fireEvent.click(detailSortBtn);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Spellistans ordning' }));
+    expect(setlistItemTitles()).toEqual(['Choral Prelude', 'Aftonbön', 'Bröllopsmarsch']);
+    expect((screen.getAllByLabelText('Flytta upp')[1] as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('opening a score from a selected setlist in Spellistor and clicking Tillbaka returns to Spellistor with that setlist still selected', async () => {
+    const pdf1 = await createSamplePdfBytes(2, { title: 'Första Sången', seed: 'sl-nav-1' });
+    const pdf2 = await createSamplePdfBytes(2, { title: 'Andra Sången', seed: 'sl-nav-2' });
+
+    const score1 = makeScore({
+      id: 'nav-s1',
+      title: 'Första Sången',
+      filename: 'Forsta.pdf',
+      filePath: `${SONERNA_ROOT_PATH}\\2025-12 julkonsert\\Forsta.pdf`,
+      sha256: sha256HexSync(pdf1),
+      pageCount: 2,
+    });
+    const score2 = makeScore({
+      id: 'nav-s2',
+      title: 'Andra Sången',
+      filename: 'Andra.pdf',
+      filePath: `${SONERNA_ROOT_PATH}\\2026-12 julkonsert\\Andra.pdf`,
+      sha256: sha256HexSync(pdf2),
+      pageCount: 2,
+    });
+
+    const setlists: Setlist[] = [
+      {
+        id: 'sl-first',
+        name: 'Första Listan',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        items: [{ scoreId: score1.id, position: 0 }],
+      },
+      {
+        id: 'sl-target',
+        name: 'Julkonsert 2026',
+        createdAt: '2026-12-02T00:00:00.000Z',
+        items: [{ scoreId: score2.id, position: 0 }],
+      },
+    ];
+
+    const files = new Map<string, Uint8Array>([
+      ['2025-12 julkonsert/Forsta.pdf', pdf1],
+      ['2026-12 julkonsert/Andra.pdf', pdf2],
+    ]);
+
+    trackMock(
+      installTauriIpcMock({
+        tree: { rootPath: SONERNA_ROOT_PATH, files, nonPdfFiles: [] },
+        initialScores: [score1, score2],
+        initialSetlists: setlists,
+      }),
+    );
+
+    const { container } = await renderAppReady({ pageCount: 2 });
+    await openSetlistsTab(container);
+
+    // Select the second setlist ('Julkonsert 2026')
+    fireEvent.click(screen.getByText('Julkonsert 2026', { selector: '.setlist-nav-item span' }));
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Julkonsert 2026' })).toBeTruthy();
+    });
+
+    // Click the piece inside the selected setlist to open the reader
+    fireEvent.click(screen.getByText('Andra Sången', { selector: '.setlist-item-title' }));
+    await waitFor(() => {
+      expect(container.querySelector('.reader-stage')).not.toBeNull();
+    });
+
+    // Tap stage to show HUD, then click Tillbaka
+    const stage = container.querySelector('.reader-stage') as HTMLElement;
+    fireEvent.pointerDown(stage, { pointerId: 1, pointerType: 'touch', clientX: 400, clientY: 500, isPrimary: true });
+    fireEvent.pointerUp(stage, { pointerId: 1, pointerType: 'touch', clientX: 400, clientY: 500, isPrimary: true });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Tillbaka')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByLabelText('Tillbaka'));
+
+    await waitFor(() => {
+      expect(container.querySelector('.setlists-layout')).not.toBeNull();
+    });
+    expect(screen.getByRole('tab', { name: /Spellistor/i }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('heading', { name: 'Julkonsert 2026' })).toBeTruthy();
+    expect(screen.getByText('Andra Sången', { selector: '.setlist-item-title' })).toBeTruthy();
+  });
+
+  it('persists librarySort, libraryFilters, searchQuery, setlistSort, setlistFilters, setlistItemSort, activeTab, and selectedSetlistId across <App /> unmount and remount', async () => {
+    const pdfA = await createSamplePdfBytes(2, { title: 'Alfa', seed: 'r5-a' });
+    const pdfB = await createSamplePdfBytes(8, { title: 'Beta', seed: 'r5-b' });
+    const pdfC = await createSamplePdfBytes(4, { title: 'Gamma', seed: 'r5-c' });
+
+    const scoreA = makeScore({
+      id: 'r5-s1',
+      title: 'Alfa',
+      filename: 'Alfa.pdf',
+      filePath: `${SONERNA_ROOT_PATH}\\2025-12 julkonsert\\Alfa.pdf`,
+      sha256: sha256HexSync(pdfA),
+      pageCount: 2,
+      favorite: true,
+      tags: ['Bas'],
+      savedBpm: 76,
+    });
+    const scoreB = makeScore({
+      id: 'r5-s2',
+      title: 'Beta',
+      filename: 'Beta.pdf',
+      filePath: `${SONERNA_ROOT_PATH}\\2026-04 vårkonsert\\Beta.pdf`,
+      sha256: sha256HexSync(pdfB),
+      pageCount: 8,
+      favorite: true,
+      tags: ['Bas'],
+      savedBpm: 128,
+    });
+    const scoreC = makeScore({
+      id: 'r5-s3',
+      title: 'Gamma',
+      filename: 'Gamma.pdf',
+      filePath: `${SONERNA_ROOT_PATH}\\2025-12 julkonsert\\Gamma.pdf`,
+      sha256: sha256HexSync(pdfC),
+      pageCount: 4,
+      favorite: false,
+      tags: ['Tenor'],
+      savedBpm: 92,
+    });
+
+    const setlists: Setlist[] = [
+      {
+        id: 'sl-alpha',
+        name: 'Alpha Lista',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        items: [{ scoreId: scoreA.id, position: 0 }],
+      },
+      {
+        id: 'sl-beta',
+        name: 'Beta Konsert',
+        createdAt: '2026-12-02T00:00:00.000Z',
+        items: [
+          { scoreId: scoreC.id, position: 0 },
+          { scoreId: scoreA.id, position: 1 },
+          { scoreId: scoreB.id, position: 2 },
+        ],
+      },
+    ];
+
+    const files = new Map<string, Uint8Array>([
+      ['2025-12 julkonsert/Alfa.pdf', pdfA],
+      ['2026-04 vårkonsert/Beta.pdf', pdfB],
+      ['2025-12 julkonsert/Gamma.pdf', pdfC],
+    ]);
+
+    const mock = trackMock(
+      installTauriIpcMock({
+        tree: { rootPath: SONERNA_ROOT_PATH, files },
+        initialScores: [scoreA, scoreB, scoreC],
+        initialSetlists: setlists,
+      }),
+    );
+
+    const first = await renderAppReady({ pageCount: 2 });
+
+    // Customize Bibliotek sort, filter, and searchQuery
+    const libControls = first.container.querySelector('.library-controls')!;
+    fireEvent.click(libControls.querySelectorAll('.sort-filter-btn')[0]);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Sidantal' }));
+    fireEvent.click(libControls.querySelector('.sort-filter-dir-btn')!);
+
+    fireEvent.click(libControls.querySelectorAll('.sort-filter-btn')[1]);
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Favoriter' }));
+
+    fireEvent.change(screen.getByPlaceholderText('Sök noter eller stämma...'), {
+      target: { value: 'Bas' },
+    });
+
+    // Switch to Spellistor, select Beta Konsert, customize setlistSort, setlistFilters, and setlistItemSort
+    await openSetlistsTab(first.container);
+    fireEvent.click(
+      screen.getByText('Beta Konsert', { selector: '.setlist-nav-item span' }),
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Beta Konsert' })).toBeTruthy();
+    });
+
+    const sidebar = first.container.querySelector('.setlist-sidebar')!;
+    fireEvent.click(sidebar.querySelectorAll('.sort-filter-btn')[0]);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Antal stycken' }));
+
+    fireEvent.click(sidebar.querySelectorAll('.sort-filter-btn')[1]);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Manuella' }));
+
+    const detail = first.container.querySelector('.setlist-detail')!;
+    fireEvent.click(detail.querySelectorAll('.sort-filter-btn')[0]);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Tempo (BPM)' }));
+    fireEvent.click(detail.querySelector('.sort-filter-dir-btn')!);
+
+    expect(
+      Array.from(detail.querySelectorAll('.setlist-item-title')).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(['Beta', 'Gamma', 'Alfa']);
+
+    first.unmount();
+
+    const persistedState = mock.getState().settings;
+    expect(persistedState.libraryNavigation).toEqual(
+      expect.objectContaining({
+        activeTab: 'setlists',
+        selectedSetlistId: 'sl-beta',
+        searchQuery: 'Bas',
+        librarySort: { field: 'pages', dir: 'desc' },
+        setlistSort: { field: 'count', dir: 'desc' },
+        setlistFilters: { source: 'manual', emptiness: 'all' },
+        setlistItemSort: { field: 'bpm', dir: 'desc' },
+      }),
+    );
+
+    // Remount <App /> with the persisted mock state -> restores Spellistor, Beta Konsert, and sorted items!
+    const second = await renderAppReady({ pageCount: 2 });
+    await waitFor(() => {
+      expect(
+        screen.getByRole('tab', { name: /Spellistor/i }).getAttribute('aria-selected'),
+      ).toBe('true');
+      expect(screen.getByRole('heading', { name: 'Beta Konsert' })).toBeTruthy();
+    });
+
+    const detail2 = second.container.querySelector('.setlist-detail')!;
+    expect(
+      Array.from(detail2.querySelectorAll('.setlist-item-title')).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(['Beta', 'Gamma', 'Alfa']);
+
+    // Switch back to Bibliotek -> searchQuery ('Bas'), Favorites filter, and Sidantal desc sort are all intact!
+    await act(async () => {
+      fireEvent.click(screen.getByRole('tab', { name: /Bibliotek/i }));
+    });
+    expect(
+      (screen.getByPlaceholderText('Sök noter eller stämma...') as HTMLInputElement).value,
+    ).toBe('Bas');
+    expect(
+      Array.from(second.container.querySelectorAll('.score-card-title')).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(['Beta', 'Alfa']);
+
+    second.unmount();
   });
 });

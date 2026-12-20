@@ -2,7 +2,7 @@
   position: fixed;
   inset: 0;
   z-index: 80;
-  background-color: rgba(0, 0, 0, 0.72);
+  background-color: var(--bg-overlay);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -16,7 +16,7 @@
   background-color: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--panel-shadow);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -34,8 +34,10 @@
 
 .settings-header h2 {
   margin: 0;
+  font-family: var(--font-display);
   font-size: 1.2rem;
-  font-weight: 700;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .settings-close-btn {
@@ -44,6 +46,10 @@
   border-radius: var(--radius-md);
   background-color: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
+}
+
+.settings-close-btn:hover {
+  border-color: var(--border-strong);
 }
 
 .settings-body {
@@ -60,11 +66,12 @@
 }
 
 .settings-group-label {
-  font-size: 0.85rem;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-secondary);
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
 }
 
 .settings-segmented {
@@ -81,13 +88,18 @@
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   font-weight: 600;
-  font-size: 0.92rem;
+  font-size: 0.9rem;
   line-height: 1.25;
   text-align: center;
 }
 
+.settings-option-btn:hover:not(.is-active) {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
 .settings-option-btn.is-active {
-  background-color: var(--accent-muted);
+  background-color: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent);
 }
@@ -96,7 +108,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  background-color: var(--bg-elevated);
+  background-color: var(--bg-primary);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   padding: 8px 10px;
@@ -112,8 +124,21 @@
   font-size: 1.15rem;
 }
 
+.settings-pitch-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.nl-tooltip-anchor.settings-pitch-slider-tooltip {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  display: flex;
+  align-items: center;
+}
+
 .settings-pitch-slider {
   flex: 1;
+  width: 100%;
   min-height: var(--touch-target-min);
   padding: 0;
   background: transparent;
@@ -125,6 +150,7 @@
   min-width: 72px;
   text-align: right;
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-weight: 700;
   color: var(--accent);
 }
@@ -136,11 +162,26 @@
   gap: 14px;
   padding: 10px 14px;
   min-height: 58px;
-  background-color: var(--bg-elevated);
+  background-color: var(--bg-primary);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   width: 100%;
   text-align: left;
+}
+
+.settings-toggle-row:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.settings-toggle-row.is-disabled,
+.settings-toggle-row:disabled {
+  opacity: 0.48;
+  filter: grayscale(0.4);
+  cursor: not-allowed;
+}
+
+.nl-tooltip-anchor .settings-toggle-row:disabled {
+  pointer-events: none;
 }
 
 .settings-toggle-text {
@@ -152,7 +193,7 @@
 
 .settings-toggle-title {
   font-weight: 600;
-  font-size: 0.96rem;
+  font-size: 0.95rem;
   color: var(--text-primary);
 }
 
@@ -165,7 +206,7 @@
   width: 52px;
   height: 30px;
   border-radius: var(--radius-pill);
-  background-color: var(--bg-primary);
+  background-color: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   position: relative;
   flex-shrink: 0;
@@ -184,7 +225,7 @@
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background-color: var(--text-primary);
+  background-color: var(--text-secondary);
   transition: transform 150ms ease, background-color 150ms ease;
 }
 
@@ -206,6 +247,7 @@
 }
 
 .settings-action-btn {
+  width: 100%;
   min-height: var(--touch-target-min);
   padding: 10px 14px;
   border-radius: var(--radius-md);
@@ -214,16 +256,21 @@
   font-weight: 600;
 }
 
+.settings-action-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .settings-status {
   padding: 10px 12px;
   border-radius: var(--radius-md);
-  background-color: var(--accent-muted);
-  border: 1px solid var(--accent-ring);
+  background-color: var(--accent-soft);
+  border: 1px solid var(--accent-border-soft);
   font-size: 0.9rem;
 }
 
 .settings-status.is-error {
-  background-color: rgba(224, 93, 93, 0.14);
-  border-color: rgba(224, 93, 93, 0.45);
+  background-color: var(--danger-bg);
+  border-color: var(--danger-border);
   color: var(--danger);
 }

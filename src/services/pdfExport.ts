@@ -506,29 +506,6 @@ function drawTextAnnotationOnPage(
   const rawLines = item.text.split(/\r?\n/);
   const lines = rawLines.map((line) => sanitizeForPdfFont(line, font));
 
-  if (item.bgColor) {
-    const { rgb: bgRgb, alpha: bgAlpha } = parseColor(item.bgColor, '#fcfbf7');
-    const maxLineWidth = Math.max(
-      fontSizePt * 1.5,
-      ...lines.map((line) => (line ? font.widthOfTextAtSize(line, fontSizePt) : 0))
-    );
-    const padX = fontSizePt * 0.25;
-    const totalHeight = lines.length * lineHeightPt + fontSizePt * 0.4;
-    const baseBgAlpha =
-      bgAlpha !== undefined ? Math.min(clamp01(bgAlpha), 0.92) : 0.9;
-    page.drawRectangle({
-      x: xPt - padX,
-      y: yTopPt - totalHeight,
-      width: maxLineWidth + padX * 2,
-      height: totalHeight,
-      color: bgRgb,
-      opacity: baseBgAlpha * itemOpacity,
-      borderColor: textColor,
-      borderWidth: 0.75,
-      borderOpacity: 0.22 * itemOpacity,
-    });
-  }
-
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (!line) continue;

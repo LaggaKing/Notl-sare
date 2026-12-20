@@ -63,6 +63,38 @@ export interface TranslationDict {
     };
     removeScoreRecord: string;
     deleteConfirmHint: string;
+    sortFilter: {
+      sortLabel: string;
+      filterLabel: string;
+      clearFilters: string;
+      sortAsc: string;
+      sortDesc: string;
+      sortTitle: string;
+      sortRecent: string;
+      sortPages: string;
+      sortBpm: string;
+      sortSetlistOrder: string;
+      sortName: string;
+      sortCreated: string;
+      sortPieceCount: string;
+      filterSectionStatus: string;
+      filterFavorites: string;
+      filterRecent: string;
+      filterHasPitch: string;
+      filterHasBpm: string;
+      filterSectionTags: string;
+      filterSectionFolders: string;
+      filterSectionSource: string;
+      filterSectionContent: string;
+      filterAll: string;
+      filterFolderLinked: string;
+      filterManual: string;
+      filterNonEmpty: string;
+      filterEmpty: string;
+      noMatchingSetlists: string;
+      noMatchingItems: string;
+      reorderDisabledTooltip: string;
+    };
   };
   setlists: {
     title: string;
@@ -99,6 +131,7 @@ export interface TranslationDict {
   reader: {
     backToLibrary: string;
     halfPageTurn: string;
+    halfPageDisabledReason: string;
     halfPageTopNext: string;
     halfPageBottomCurrent: string;
     cropMargins: string;
@@ -179,6 +212,23 @@ export interface TranslationDict {
     backupExportSuccess: string;
     backupRestoreSuccess: string;
     backupError: string;
+    descriptions: {
+      language: string;
+      noteNaming: string;
+      referencePitch: string;
+      theme: string;
+      paperTint: string;
+      readingMode: string;
+      swipeToTurn: string;
+      tapZones: string;
+      halfPageDefault: string;
+      autoCropDefault: string;
+      wakeLock: string;
+      twoFingerGestures: string;
+      backupExport: string;
+      backupRestore: string;
+      disabledByReadingMode: string;
+    };
   };
   errors: {
     saveAnnotationsFailed: string;
@@ -265,6 +315,39 @@ export const sv: TranslationDict = {
     },
     removeScoreRecord: 'Ta bort från biblioteket',
     deleteConfirmHint: 'Tar endast bort posten och anteckningar i appen; PDF-filen på datorn sparas.',
+    sortFilter: {
+      sortLabel: 'Sortera',
+      filterLabel: 'Filtrera',
+      clearFilters: 'Rensa filter',
+      sortAsc: 'Stigande',
+      sortDesc: 'Fallande',
+      sortTitle: 'Titel',
+      sortRecent: 'Senast öppnad',
+      sortPages: 'Sidantal',
+      sortBpm: 'Tempo (BPM)',
+      sortSetlistOrder: 'Spellistans ordning',
+      sortName: 'Namn',
+      sortCreated: 'Skapad datum',
+      sortPieceCount: 'Antal stycken',
+      filterSectionStatus: 'Status',
+      filterFavorites: 'Favoriter',
+      filterRecent: 'Nyligen öppnade',
+      filterHasPitch: 'Har startton',
+      filterHasBpm: 'Har tempo',
+      filterSectionTags: 'Etiketter / stämmor',
+      filterSectionFolders: 'Mappar',
+      filterSectionSource: 'Källa',
+      filterSectionContent: 'Innehåll',
+      filterAll: 'Alla',
+      filterFolderLinked: 'Mappkopplade',
+      filterManual: 'Manuella',
+      filterNonEmpty: 'Icke-tomma',
+      filterEmpty: 'Tomma',
+      noMatchingSetlists: 'Inga spellistor matchar filtret.',
+      noMatchingItems: 'Inga stycken i spellistan matchar filtret.',
+      reorderDisabledTooltip:
+        'Ändra ordning är inaktiverat medan sortering eller filtrering är aktiv. Välj "Spellistans ordning" och rensa filter för att flytta stycken.',
+    },
   },
   setlists: {
     title: 'Spellistor',
@@ -302,6 +385,7 @@ export const sv: TranslationDict = {
   reader: {
     backToLibrary: 'Bibliotek',
     halfPageTurn: 'Halvsidesskift',
+    halfPageDisabledReason: 'Inaktiverad eftersom Läsläge är inställt på "{mode}".',
     halfPageTopNext: 'Nästa sida (s. {page}) ↑',
     halfPageBottomCurrent: 'Aktuell sida (s. {page}) ↓',
     cropMargins: 'Beskär marginaler',
@@ -382,6 +466,24 @@ export const sv: TranslationDict = {
     backupExportSuccess: 'Säkerhetskopia sparad.',
     backupRestoreSuccess: 'Återställde {scores} stycken och {annotations} anteckningssidor.',
     backupError: 'Kunde inte slutföra säkerhetskopieringen.',
+    descriptions: {
+      language: 'Välj språk för appens menyer, knappar och etiketter.',
+      noteNaming: 'Bestämmer om tonnamn visas enligt svensk (H/B) eller engelsk (B/B♭) standard.',
+      referencePitch: 'Justerar stämtonen för A4 (438–444 Hz) i pianot och starttoner.',
+      theme: 'Växlar mellan mörkt scenläge och ljust gränssnitt.',
+      paperTint: 'Lägger på ett färgfilter på notbladen för bekvämare läsning i olika ljus.',
+      readingMode: 'Styr hur sidor visas och bläddras: en sida i taget eller kontinuerlig skroll.',
+      swipeToTurn: 'Bläddra mellan sidor genom att svepa vänster eller höger på notbladet.',
+      tapZones: 'Tryck på vänster eller höger kant för att bläddra, och i mitten för att visa verktyg.',
+      halfPageDefault: 'Aktiverar halvsidesskift som standard när ett nytt stycke öppnas.',
+      autoCropDefault: 'Beskär automatiskt vita marginaler på nya noter för större notbild.',
+      wakeLock: 'Håller skärmen vaken medan du läser noter så att den inte släcks under repetition.',
+      twoFingerGestures: 'Växla snabbt mellan penna och stämmarkering med två-fingersgester i anteckningsläget.',
+      backupExport: 'Sparar en JSON-fil med alla anteckningar, bokmärken, spellistor och inställningar.',
+      backupRestore: 'Läser in anteckningar och metadata från en tidigare sparad säkerhetskopia.',
+      disabledByReadingMode:
+        'Inaktiverad eftersom Läsläge är inställt på "{mode}". Byt till "Sida för sida" för att använda den här inställningen.',
+    },
   },
   errors: {
     saveAnnotationsFailed: 'Kunde inte spara anteckningar.',

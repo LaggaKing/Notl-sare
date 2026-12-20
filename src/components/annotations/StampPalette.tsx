@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import './annotations.css';
 import type { AppLanguage, StampType } from '../../types';
+import { Tooltip } from '../common';
 import { getAnnotationTranslations } from './i18n';
 import {
   STAMP_CATEGORIES,
@@ -140,15 +141,16 @@ export const StampPalette: React.FC<StampPaletteProps> = ({
       >
         <div className="notl-sare-stamp-sheet-header">
           <h2 className="notl-sare-stamp-sheet-title">{t.actions.chooseStamp}</h2>
-          <button
-            type="button"
-            className="notl-sare-tool-btn"
-            onClick={onClose}
-            aria-label={t.actions.close}
-            title={t.actions.close}
-          >
-            <X size={20} />
-          </button>
+          <Tooltip content={t.actions.close}>
+            <button
+              type="button"
+              className="notl-sare-tool-btn"
+              onClick={onClose}
+              aria-label={t.actions.close}
+            >
+              <X size={20} />
+            </button>
+          </Tooltip>
         </div>
 
         <div className="notl-sare-stamp-tabs" role="tablist" aria-label={t.actions.stamps}>

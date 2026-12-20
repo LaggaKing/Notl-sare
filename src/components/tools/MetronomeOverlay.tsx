@@ -25,7 +25,8 @@ import {
   TIME_SIGNATURES,
   type MetronomeSnapshot,
 } from '../../audio/metronomeEngine';
-import type { AppLanguage, TimeSignature } from '../../types';
+import type { AppLanguage, MetronomePreferences, TimeSignature } from '../../types';
+import { Tooltip } from '../common';
 import { getToolsStrings } from './i18n';
 import './tools.css';
 
@@ -46,6 +47,10 @@ export interface MetronomeOverlayProps {
   engine?: MetronomeEngine;
   /** Optional additional CSS class. */
   className?: string;
+  /** Optional persisted metronome preferences. */
+  preferences?: MetronomePreferences;
+  /** Called when the user changes persisted metronome preferences. */
+  onPreferencesChange?: (patch: Partial<MetronomePreferences>) => void;
 }
 
 export function MetronomeOverlay({
@@ -57,10 +62,15 @@ export function MetronomeOverlay({
   onSaveTempo,
   engine = metronomeEngine,
   className = '',
+  preferences,
+  onPreferencesChange,
 }: MetronomeOverlayProps) {
   const strings = getToolsStrings(language);
   const [snapshot, setSnapshot] = useState<MetronomeSnapshot>(() => engine.getSnapshot());
-  const [isCollapsed, setIsCollapsed] = useState(false);
+  const [internalCollapsed, setInternalCollapsed] = useState(
+    preferences?.collapsed ?? false,
+  );
+  const isCollapsed = preferences !== undefined ? preferences.collapsed : internalCollapsed;
   const [savedFeedback, setSavedFeedback] = useState(false);
   const [tapPulse, setTapPulse] = useState(false);
 
@@ -69,6 +79,11 @@ export function MetronomeOverlay({
   const tapPulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevInitialBpmRef = useRef<number | null | undefined>(undefined);
   const prevInitialSigRef = useRef<TimeSignature | null | undefined>(undefined);
+  const wasOpenRef = useRef(false);
+  const prevHydratedPrefBpmRef = useRef<number | undefined>(undefined);
+  const prevHydratedPrefSigRef = useRef<TimeSignature | undefined>(undefined);
+  const prevHydratedAudibleRef = useRef<boolean | undefined>(undefined);
+  const prevHydratedVolumeRef = useRef<number | undefined>(undefined);
 
   // Subscribe to metronome engine state
   useEffect(() => {
@@ -80,24 +95,65 @@ export function MetronomeOverlay({
     };
   }, [engine]);
 
-  // Sync score's saved BPM and time signature when opening or switching scores
+  // Sync score's saved BPM/time signature (with persisted fallback) and audio prefs on open
   useEffect(() => {
     if (!isOpen) {
+      wasOpenRef.current = false;
       return;
     }
+
+    const justOpened = !wasOpenRef.current;
+    wasOpenRef.current = true;
+
+    const hasScoreBpm = typeof initialBpm === 'number' && Number.isFinite(initialBpm);
     if (prevInitialBpmRef.current !== initialBpm) {
       prevInitialBpmRef.current = initialBpm;
-      if (typeof initialBpm === 'number' && Number.isFinite(initialBpm)) {
+      if (hasScoreBpm) {
         engine.setBpm(initialBpm);
       } else {
-        engine.setBpm(DEFAULT_BPM);
+        const fallbackBpm = preferences?.bpm ?? DEFAULT_BPM;
+        prevHydratedPrefBpmRef.current = fallbackBpm;
+        engine.setBpm(fallbackBpm);
       }
+    } else if (
+      !hasScoreBpm &&
+      preferences &&
+      preferences.bpm !== prevHydratedPrefBpmRef.current
+    ) {
+      prevHydratedPrefBpmRef.current = preferences.bpm;
+      engine.setBpm(preferences.bpm);
     }
+
+    const hasScoreSig = initialTimeSignature !== null && initialTimeSignature !== undefined;
     if (prevInitialSigRef.current !== initialTimeSignature) {
       prevInitialSigRef.current = initialTimeSignature;
-      engine.setTimeSignature(initialTimeSignature ?? '4/4');
+      if (hasScoreSig) {
+        engine.setTimeSignature(initialTimeSignature);
+      } else {
+        const fallbackSig = preferences?.timeSignature ?? '4/4';
+        prevHydratedPrefSigRef.current = fallbackSig;
+        engine.setTimeSignature(fallbackSig);
+      }
+    } else if (
+      !hasScoreSig &&
+      preferences &&
+      preferences.timeSignature !== prevHydratedPrefSigRef.current
+    ) {
+      prevHydratedPrefSigRef.current = preferences.timeSignature;
+      engine.setTimeSignature(preferences.timeSignature);
     }
-  }, [engine, initialBpm, initialTimeSignature, isOpen]);
+
+    if (preferences) {
+      if (justOpened || preferences.audible !== prevHydratedAudibleRef.current) {
+        prevHydratedAudibleRef.current = preferences.audible;
+        engine.setAudible(preferences.audible);
+      }
+      if (justOpened || preferences.volume !== prevHydratedVolumeRef.current) {
+        prevHydratedVolumeRef.current = preferences.volume;
+        engine.setVolume(preferences.volume);
+      }
+    }
+  }, [engine, initialBpm, initialTimeSignature, isOpen, preferences]);
 
   // Ensure concert-safe stop on close or unmount
   useEffect(() => {
@@ -128,14 +184,27 @@ export function MetronomeOverlay({
   }, [engine]);
 
   const handleToggleAudible = useCallback(() => {
-    engine.setAudible(!snapshot.audible);
-  }, [engine, snapshot.audible]);
+    const next = !snapshot.audible;
+    prevHydratedAudibleRef.current = next;
+    engine.setAudible(next);
+    onPreferencesChange?.({ audible: next });
+  }, [engine, snapshot.audible, onPreferencesChange]);
+
+  const applyBpmChange = useCallback(
+    (nextRaw: number) => {
+      const next = clampBpm(nextRaw);
+      prevHydratedPrefBpmRef.current = next;
+      engine.setBpm(next);
+      onPreferencesChange?.({ bpm: next });
+    },
+    [engine, onPreferencesChange],
+  );
 
   const handleStepBpm = useCallback(
     (delta: number) => {
-      engine.setBpm(clampBpm(snapshot.bpm + delta));
+      applyBpmChange(snapshot.bpm + delta);
     },
-    [engine, snapshot.bpm],
+    [applyBpmChange, snapshot.bpm],
   );
 
   const handleTapTempo = useCallback(() => {
@@ -150,7 +219,7 @@ export function MetronomeOverlay({
 
     const computed = computeTapTempoBpm(nextHistory);
     if (computed !== null) {
-      engine.setBpm(computed);
+      applyBpmChange(computed);
     }
 
     setTapPulse(true);
@@ -160,7 +229,15 @@ export function MetronomeOverlay({
     tapPulseTimerRef.current = setTimeout(() => {
       setTapPulse(false);
     }, 140);
-  }, [engine]);
+  }, [applyBpmChange]);
+
+  const handleToggleCollapsed = useCallback(() => {
+    const next = !isCollapsed;
+    if (preferences === undefined) {
+      setInternalCollapsed(next);
+    }
+    onPreferencesChange?.({ collapsed: next });
+  }, [isCollapsed, preferences, onPreferencesChange]);
 
   const handleSave = useCallback(async () => {
     if (!onSaveTempo) {
@@ -217,25 +294,29 @@ export function MetronomeOverlay({
             <span>{snapshot.audible ? strings.soundOn : strings.visualPulseOnly}</span>
           </button>
 
-          <button
-            type="button"
-            className="nl-tool-icon-btn"
-            onClick={() => setIsCollapsed((prev) => !prev)}
-            aria-label={isCollapsed ? strings.expand : strings.collapse}
-            aria-expanded={!isCollapsed}
-          >
-            {isCollapsed ? <ChevronDown size={20} /> : <ChevronUp size={20} />}
-          </button>
-
-          {onClose && (
+          <Tooltip content={isCollapsed ? strings.expand : strings.collapse}>
             <button
               type="button"
               className="nl-tool-icon-btn"
-              onClick={onClose}
-              aria-label={strings.close}
+              onClick={handleToggleCollapsed}
+              aria-label={isCollapsed ? strings.expand : strings.collapse}
+              aria-expanded={!isCollapsed}
             >
-              <X size={20} />
+              {isCollapsed ? <ChevronDown size={20} /> : <ChevronUp size={20} />}
             </button>
+          </Tooltip>
+
+          {onClose && (
+            <Tooltip content={strings.close}>
+              <button
+                type="button"
+                className="nl-tool-icon-btn"
+                onClick={onClose}
+                aria-label={strings.close}
+              >
+                <X size={20} />
+              </button>
+            </Tooltip>
           )}
         </div>
       </div>
@@ -272,30 +353,34 @@ export function MetronomeOverlay({
           {/* BPM Stepper, Readout & Tap Tempo */}
           <div className="nl-bpm-row">
             <div className="nl-bpm-stepper">
-              <button
-                type="button"
-                className="nl-tool-icon-btn nl-step-btn"
-                onClick={() => handleStepBpm(-1)}
-                disabled={snapshot.bpm <= MIN_BPM}
-                aria-label={strings.decreaseBpm}
-              >
-                <Minus size={20} />
-              </button>
+              <Tooltip content={strings.decreaseBpm}>
+                <button
+                  type="button"
+                  className="nl-tool-icon-btn nl-step-btn"
+                  onClick={() => handleStepBpm(-1)}
+                  disabled={snapshot.bpm <= MIN_BPM}
+                  aria-label={strings.decreaseBpm}
+                >
+                  <Minus size={20} />
+                </button>
+              </Tooltip>
 
               <div className="nl-bpm-readout">
                 <span className="nl-bpm-value">{snapshot.bpm}</span>
                 <span className="nl-bpm-unit">{strings.bpm}</span>
               </div>
 
-              <button
-                type="button"
-                className="nl-tool-icon-btn nl-step-btn"
-                onClick={() => handleStepBpm(1)}
-                disabled={snapshot.bpm >= MAX_BPM}
-                aria-label={strings.increaseBpm}
-              >
-                <Plus size={20} />
-              </button>
+              <Tooltip content={strings.increaseBpm}>
+                <button
+                  type="button"
+                  className="nl-tool-icon-btn nl-step-btn"
+                  onClick={() => handleStepBpm(1)}
+                  disabled={snapshot.bpm >= MAX_BPM}
+                  aria-label={strings.increaseBpm}
+                >
+                  <Plus size={20} />
+                </button>
+              </Tooltip>
             </div>
 
             <button
@@ -327,7 +412,7 @@ export function MetronomeOverlay({
               step={1}
               value={snapshot.bpm}
               aria-label={strings.bpm}
-              onChange={(e) => engine.setBpm(Number(e.target.value))}
+              onChange={(e) => applyBpmChange(Number(e.target.value))}
             />
             <span className="nl-slider-bound">{MAX_BPM}</span>
           </div>
@@ -347,7 +432,12 @@ export function MetronomeOverlay({
                 step={0.05}
                 value={snapshot.volume}
                 aria-label={strings.volume}
-                onChange={(e) => engine.setVolume(Number(e.target.value))}
+                onChange={(e) => {
+                  const nextVol = Math.min(1, Math.max(0, Number(e.target.value)));
+                  prevHydratedVolumeRef.current = nextVol;
+                  engine.setVolume(nextVol);
+                  onPreferencesChange?.({ volume: nextVol });
+                }}
               />
               <span className="nl-slider-bound">{Math.round(snapshot.volume * 100)}%</span>
             </div>
@@ -363,7 +453,11 @@ export function MetronomeOverlay({
                     key={sig}
                     type="button"
                     className={`nl-pill-btn ${selected ? 'is-selected' : ''}`}
-                    onClick={() => engine.setTimeSignature(sig)}
+                    onClick={() => {
+                      prevHydratedPrefSigRef.current = sig;
+                      engine.setTimeSignature(sig);
+                      onPreferencesChange?.({ timeSignature: sig });
+                    }}
                     aria-pressed={selected}
                   >
                     {sig}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
@@ -23,6 +23,11 @@ import type {
   Setlist,
 } from '../../types';
 import { formatMessage, formatPitchLabel, useI18n } from '../../i18n';
+import {
+  Tooltip,
+  computeViewportPopoverPosition,
+  type ComputedPopoverPosition,
+} from '../common';
 
 export interface ReaderHudProps {
   visible: boolean;
@@ -104,6 +109,8 @@ export function ReaderHud({
   const cropButtonRef = useRef<HTMLButtonElement | null>(null);
   const cropMenuRef = useRef<HTMLDivElement | null>(null);
   const [topHeight, setTopHeight] = useState(0);
+  const [cropMenuPosition, setCropMenuPosition] =
+    useState<ComputedPopoverPosition | null>(null);
 
   useEffect(() => {
     if (!visible) {
@@ -123,9 +130,108 @@ export function ReaderHud({
         setCropMenuOpen(false);
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setCropMenuOpen(false);
+      }
+    };
     document.addEventListener('pointerdown', handleOutsidePointerDown);
-    return () => document.removeEventListener('pointerdown', handleOutsidePointerDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePointerDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
   }, [cropMenuOpen]);
+
+  useLayoutEffect(() => {
+    if (!cropMenuOpen) {
+      setCropMenuPosition(null);
+      return;
+    }
+
+    const updatePosition = () => {
+      const btnEl = cropButtonRef.current;
+      const menuEl = cropMenuRef.current;
+      if (!btnEl || !menuEl) return;
+
+      const vw =
+        window.innerWidth || document.documentElement.clientWidth || 1024;
+      const vh =
+        window.innerHeight || document.documentElement.clientHeight || 768;
+      const btnRect = btnEl.getBoundingClientRect();
+      const menuRect = menuEl.getBoundingClientRect();
+      const menuW = menuRect.width || Math.min(320, Math.max(180, vw - 24));
+      const menuH = menuRect.height || 220;
+
+      if (btnRect.width === 0 && btnRect.height === 0 && topHeight > 0) {
+        const maxWidth = Math.max(180, Math.floor(vw - 24));
+        const effectiveWidth = Math.min(menuW, maxWidth);
+        const maxHeight = Math.max(
+          80,
+          Math.min(360, Math.floor(vh - Math.round(topHeight + 8) - 12)),
+        );
+        const top = Math.min(
+          Math.round(topHeight + 8),
+          Math.max(12, vh - 12 - Math.min(menuH, maxHeight)),
+        );
+        const left = Math.max(12, Math.round(vw - effectiveWidth - 14));
+        setCropMenuPosition({
+          top,
+          left,
+          maxWidth,
+          maxHeight: Math.min(
+            maxHeight,
+            Math.max(80, Math.floor(vh - top - 12)),
+          ),
+          placement: 'bottom',
+        });
+        return;
+      }
+
+      const computed = computeViewportPopoverPosition(
+        btnRect,
+        { width: menuW, height: menuH },
+        { width: vw, height: vh },
+        {
+          margin: 12,
+          gap: 8,
+          preferredAlign: 'end',
+          preferredVertical: 'bottom',
+          maxHeightCap: 360,
+        },
+      );
+
+      if (
+        computed.placement === 'bottom' &&
+        topHeight > 0 &&
+        computed.top < Math.round(topHeight + 8)
+      ) {
+        const minTop = Math.round(topHeight + 8);
+        const clampedTop = Math.min(
+          minTop,
+          Math.max(12, vh - 12 - Math.min(menuH, computed.maxHeight)),
+        );
+        const maxHeight = Math.min(
+          computed.maxHeight,
+          Math.max(80, Math.floor(vh - clampedTop - 12)),
+        );
+        setCropMenuPosition({
+          ...computed,
+          top: clampedTop,
+          maxHeight,
+        });
+        return;
+      }
+
+      setCropMenuPosition(computed);
+    };
+
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    return () => window.removeEventListener('resize', updatePosition);
+  }, [cropMenuOpen, topHeight]);
 
   useEffect(() => {
     if (!visible) {
@@ -157,6 +263,10 @@ export function ReaderHud({
       : '';
 
   const isScrollMode = settings.readingMode !== 'page';
+  const activeReadingModeLabel =
+    settings.readingMode === 'vertical'
+      ? t.settings.readingModeVertical
+      : t.settings.readingModeHorizontal;
 
   const cropLabel =
     cropMode === 'auto'
@@ -177,10 +287,10 @@ export function ReaderHud({
             type="button"
             className="hud-btn"
             onClick={onBackToLibrary}
-            aria-label={t.reader.backToLibrary}
+            aria-label={t.common.back}
           >
             <ArrowLeft size={18} />
-            <span>{t.reader.backToLibrary}</span>
+            <span>{t.common.back}</span>
           </button>
 
           <div className="reader-hud-title-block">
@@ -203,52 +313,57 @@ export function ReaderHud({
 
         <div className="reader-hud-group">
           {savedPitchLabel && score.savedPitch && onPlaySavedPitch && (
-            <button
-              type="button"
-              className="hud-btn is-accent-pill"
-              onClick={() => onPlaySavedPitch(score.savedPitch!)}
-              aria-label={`${t.reader.playStartPitch}: ${savedPitchLabel}`}
-              title={t.reader.playStartPitch}
-            >
-              <Volume2 size={17} />
-              <span>{savedPitchLabel}</span>
-            </button>
+            <Tooltip content={t.reader.playStartPitch}>
+              <button
+                type="button"
+                className="hud-btn is-accent-pill"
+                onClick={() => onPlaySavedPitch(score.savedPitch!)}
+                aria-label={`${t.reader.playStartPitch}: ${savedPitchLabel}`}
+              >
+                <Volume2 size={17} />
+                <span>{savedPitchLabel}</span>
+              </button>
+            </Tooltip>
           )}
 
           {setlist && setlistTotal > 1 && (
             <>
-              <button
-                type="button"
-                className="hud-btn hud-btn-icon"
-                disabled={setlistIndex <= 0}
-                onClick={onPrevSetlistPiece}
-                aria-label={t.setlists.previousPiece}
-                title={t.setlists.previousPiece}
-              >
-                <ChevronLeft size={18} />
-              </button>
-              <button
-                type="button"
-                className="hud-btn hud-btn-icon"
-                disabled={setlistIndex >= setlistTotal - 1}
-                onClick={onNextSetlistPiece}
-                aria-label={t.setlists.nextPiece}
-                title={t.setlists.nextPiece}
-              >
-                <ChevronRight size={18} />
-              </button>
+              <Tooltip content={t.setlists.previousPiece}>
+                <button
+                  type="button"
+                  className="hud-btn hud-btn-icon"
+                  disabled={setlistIndex <= 0}
+                  onClick={onPrevSetlistPiece}
+                  aria-label={t.setlists.previousPiece}
+                >
+                  <ChevronLeft size={18} />
+                </button>
+              </Tooltip>
+              <Tooltip content={t.setlists.nextPiece}>
+                <button
+                  type="button"
+                  className="hud-btn hud-btn-icon"
+                  disabled={setlistIndex >= setlistTotal - 1}
+                  onClick={onNextSetlistPiece}
+                  aria-label={t.setlists.nextPiece}
+                >
+                  <ChevronRight size={18} />
+                </button>
+              </Tooltip>
             </>
           )}
 
-          <button
-            type="button"
-            className="hud-btn"
-            onClick={onOpenBookmarks}
-            aria-label={t.reader.bookmarks}
-          >
-            <Bookmark size={18} />
-            {bookmarkCount > 0 && <span>{bookmarkCount}</span>}
-          </button>
+          <Tooltip content={t.reader.bookmarks}>
+            <button
+              type="button"
+              className="hud-btn"
+              onClick={onOpenBookmarks}
+              aria-label={t.reader.bookmarks}
+            >
+              <Bookmark size={18} />
+              {bookmarkCount > 0 && <span>{bookmarkCount}</span>}
+            </button>
+          </Tooltip>
 
           <button
             ref={cropButtonRef}
@@ -262,15 +377,16 @@ export function ReaderHud({
             <span>{cropLabel}</span>
           </button>
 
-          <button
-            type="button"
-            className="hud-btn hud-btn-icon"
-            onClick={onOpenSettings}
-            aria-label={t.reader.settings}
-            title={t.reader.settings}
-          >
-            <Settings size={18} />
-          </button>
+          <Tooltip content={t.reader.settings}>
+            <button
+              type="button"
+              className="hud-btn hud-btn-icon"
+              onClick={onOpenSettings}
+              aria-label={t.reader.settings}
+            >
+              <Settings size={18} />
+            </button>
+          </Tooltip>
         </div>
       </div>
 
@@ -280,7 +396,19 @@ export function ReaderHud({
           className="hud-popover"
           role="menu"
           aria-label={t.reader.cropMargins}
-          style={topHeight > 0 ? { top: Math.round(topHeight + 8) } : undefined}
+          style={
+            cropMenuPosition
+              ? {
+                  top: cropMenuPosition.top,
+                  left: cropMenuPosition.left,
+                  right: 'auto',
+                  maxWidth: cropMenuPosition.maxWidth,
+                  maxHeight: cropMenuPosition.maxHeight,
+                }
+              : topHeight > 0
+                ? { top: Math.round(topHeight + 8) }
+                : undefined
+          }
         >
           <button
             type="button"
@@ -328,14 +456,16 @@ export function ReaderHud({
 
       <div ref={bottomBarRef} className="reader-hud-bar is-bottom">
         <div className="hud-scrubber-row">
-          <button
-            type="button"
-            className="hud-btn hud-btn-icon"
-            onClick={onPrevPage}
-            aria-label={t.reader.previousPage}
-          >
-            <ChevronLeft size={20} />
-          </button>
+          <Tooltip content={t.reader.previousPage}>
+            <button
+              type="button"
+              className="hud-btn hud-btn-icon"
+              onClick={onPrevPage}
+              aria-label={t.reader.previousPage}
+            >
+              <ChevronLeft size={20} />
+            </button>
+          </Tooltip>
 
           <input
             type="range"
@@ -347,14 +477,16 @@ export function ReaderHud({
             onChange={(e) => onJumpToPage(Number(e.target.value))}
           />
 
-          <button
-            type="button"
-            className="hud-btn hud-btn-icon"
-            onClick={onNextPage}
-            aria-label={t.reader.nextPage}
-          >
-            <ChevronRight size={20} />
-          </button>
+          <Tooltip content={t.reader.nextPage}>
+            <button
+              type="button"
+              className="hud-btn hud-btn-icon"
+              onClick={onNextPage}
+              aria-label={t.reader.nextPage}
+            >
+              <ChevronRight size={20} />
+            </button>
+          </Tooltip>
         </div>
 
         <div className="hud-tools-row">
@@ -368,23 +500,26 @@ export function ReaderHud({
               <span>{t.reader.annotate}</span>
             </button>
 
-            <button
-              type="button"
-              className={`hud-btn hud-btn-icon ${showAnnotations ? 'is-accent-pill' : ''}`}
-              onClick={onToggleShowAnnotations}
-              aria-label={
-                showAnnotations
-                  ? t.reader.hideAnnotations
-                  : t.reader.showAnnotations
-              }
-              title={
+            <Tooltip
+              content={
                 showAnnotations
                   ? t.reader.hideAnnotations
                   : t.reader.showAnnotations
               }
             >
-              {showAnnotations ? <Eye size={18} /> : <EyeOff size={18} />}
-            </button>
+              <button
+                type="button"
+                className={`hud-btn hud-btn-icon ${showAnnotations ? 'is-accent-pill' : ''}`}
+                onClick={onToggleShowAnnotations}
+                aria-label={
+                  showAnnotations
+                    ? t.reader.hideAnnotations
+                    : t.reader.showAnnotations
+                }
+              >
+                {showAnnotations ? <Eye size={18} /> : <EyeOff size={18} />}
+              </button>
+            </Tooltip>
 
             <button
               type="button"
@@ -407,16 +542,27 @@ export function ReaderHud({
               <span>{t.reader.piano}</span>
             </button>
 
-            <button
-              type="button"
-              className={`hud-btn ${!isScrollMode && halfPageMode ? 'is-active' : ''}`}
-              disabled={isScrollMode}
-              onClick={onToggleHalfPageMode}
-              aria-pressed={!isScrollMode && halfPageMode}
+            <Tooltip
+              content={t.reader.halfPageTurn}
+              disabledReason={
+                isScrollMode
+                  ? formatMessage(t.reader.halfPageDisabledReason, {
+                      mode: activeReadingModeLabel,
+                    })
+                  : undefined
+              }
             >
-              <Rows2 size={17} />
-              <span>{t.reader.halfPageTurn}</span>
-            </button>
+              <button
+                type="button"
+                className={`hud-btn ${!isScrollMode && halfPageMode ? 'is-active' : ''}`}
+                disabled={isScrollMode}
+                onClick={onToggleHalfPageMode}
+                aria-pressed={!isScrollMode && halfPageMode}
+              >
+                <Rows2 size={17} />
+                <span>{t.reader.halfPageTurn}</span>
+              </button>
+            </Tooltip>
           </div>
 
           {zoomScale > 1.05 && (

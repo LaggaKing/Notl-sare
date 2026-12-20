@@ -36,14 +36,21 @@ import {
   upsertBookmark,
 } from '../../services/tauriApi';
 import { CropControlsBar, CropOverlay } from './CropOverlay';
+import { Tooltip } from '../common';
 import { ReaderHud } from './ReaderHud';
 import {
   SCROLL_PAGE_GAP_PX,
+  buildScrollFrameMetricsFromBoxes,
+  captureScrollFocalAnchorFromFrames,
+  clampNumber,
   computeAnchoredScrollOffset,
   computeFittedLayout,
   computeScrollPageBoxes,
   computeVisibleAndPinnedWindow,
   findActiveScrollPage,
+  resolveScrollTargetFromFocalAnchor,
+  type ScrollFocalAnchor,
+  type ScrollFrameRectMetric,
   type ScrollPageBox,
 } from './scrollLayout';
 import {
@@ -111,6 +118,10 @@ export interface ReaderViewProps {
   annotationsReady?: boolean;
   onError?: (message: string) => void;
   onTwoFingerGesture?: (gesture: TwoFingerGestureType) => void;
+  initialZoomScale?: number;
+  onZoomScaleChange?: (scale: number) => void;
+  initialHalfPageMode?: boolean | null;
+  onHalfPageModeChange?: (enabled: boolean) => void;
   renderPageOverlay?: (ctx: AnnotationOverlayContext) => ReactNode;
   annotationToolbarSlot?: ReactNode;
   metronomeSlot?: ReactNode;
@@ -123,7 +134,74 @@ interface ViewTransform {
   panY: number;
 }
 
+interface PendingScrollAnchorState {
+  anchor: ScrollFocalAnchor;
+  fallbackLeft: number;
+  fallbackTop: number;
+  usesDomOrBoxes: boolean;
+}
+
+function readLiveDomScrollFrames(sc: HTMLElement): ScrollFrameRectMetric[] | null {
+  const scRect = sc.getBoundingClientRect();
+  if (scRect.width <= 0 || scRect.height <= 0) return null;
+  const frameEls = Array.from(
+    sc.querySelectorAll('.reader-scroll-flow > .reader-crop-frame[data-page-num]'),
+  ) as HTMLElement[];
+  if (frameEls.length === 0) return null;
+
+  const metrics: ScrollFrameRectMetric[] = [];
+  for (const el of frameEls) {
+    const pageNum = Number(el.getAttribute('data-page-num'));
+    if (!Number.isFinite(pageNum) || pageNum < 1) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return null;
+    }
+    metrics.push({
+      pageNum,
+      contentLeft: sc.scrollLeft + (rect.left - scRect.left),
+      contentTop: sc.scrollTop + (rect.top - scRect.top),
+      width: rect.width,
+      height: rect.height,
+    });
+  }
+  return metrics.length > 0 ? metrics : null;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el =
+    target instanceof Element
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null;
+  if (!el) return false;
+  if (
+    el instanceof HTMLInputElement ||
+    el instanceof HTMLTextAreaElement ||
+    (el instanceof HTMLElement && el.isContentEditable)
+  ) {
+    return true;
+  }
+  return Boolean(el.closest('input, textarea, [contenteditable="true"]'));
+}
+
 const IDENTITY_TRANSFORM: ViewTransform = { scale: 1, panX: 0, panY: 0 };
+
+function clampZoomScale(scale: number | undefined): number {
+  if (scale === undefined || !Number.isFinite(scale)) return 1;
+  const clamped = Math.max(1, Math.min(4, scale));
+  return clamped <= 1.01 ? 1 : clamped;
+}
+
+function resolveHalfPageMode(
+  initialHalfPageMode: boolean | null | undefined,
+  halfPageModeDefault: boolean,
+): boolean {
+  return initialHalfPageMode !== null && initialHalfPageMode !== undefined
+    ? initialHalfPageMode
+    : halfPageModeDefault;
+}
 
 function RenderedCanvasMirror({
   rendered,
@@ -194,6 +272,10 @@ export function ReaderView({
   annotationsReady: _annotationsReady = true,
   onError,
   onTwoFingerGesture,
+  initialZoomScale,
+  onZoomScaleChange,
+  initialHalfPageMode,
+  onHalfPageModeChange,
   renderPageOverlay,
   annotationToolbarSlot,
   metronomeSlot,
@@ -246,7 +328,9 @@ export function ReaderView({
     },
     [],
   );
-  const [halfPageMode, setHalfPageMode] = useState(settings.halfPageModeDefault);
+  const [halfPageMode, setHalfPageMode] = useState(() =>
+    resolveHalfPageMode(initialHalfPageMode, settings.halfPageModeDefault),
+  );
   const [halfTurnPending, setHalfTurnPending] = useState(false);
   const [isCropping, setIsCropping] = useState(false);
   const [cropDraftRect, setCropDraftRect] = useState<NormalizedRect>({
@@ -320,29 +404,248 @@ export function ReaderView({
   const [bookmarkDraft, setBookmarkDraft] = useState('');
 
   // Zoom / Pan state
-  const [transform, setTransform] = useState<ViewTransform>(IDENTITY_TRANSFORM);
-  const transformRef = useRef<ViewTransform>(IDENTITY_TRANSFORM);
-  const pendingScrollAnchorRef = useRef<{ left: number; top: number } | null>(null);
+  const initialClampedZoom = clampZoomScale(initialZoomScale);
+  const [transform, setTransform] = useState<ViewTransform>(() => ({
+    scale: initialClampedZoom,
+    panX: 0,
+    panY: 0,
+  }));
+  const transformRef = useRef<ViewTransform>({
+    scale: initialClampedZoom,
+    panX: 0,
+    panY: 0,
+  });
+  const committedScrollScaleRef = useRef<number>(initialClampedZoom);
+  const pendingScrollAnchorRef = useRef<PendingScrollAnchorState | null>(null);
+  const isApplyingZoomAnchorRef = useRef(false);
+  const viewportSizeRef = useRef(viewportSize);
+  viewportSizeRef.current = viewportSize;
+  const onZoomScaleChangeRef = useRef(onZoomScaleChange);
+  onZoomScaleChangeRef.current = onZoomScaleChange;
+  const onHalfPageModeChangeRef = useRef(onHalfPageModeChange);
+  onHalfPageModeChangeRef.current = onHalfPageModeChange;
   const updateTransform = useCallback((next: ViewTransform) => {
     transformRef.current = next;
     setTransform(next);
   }, []);
 
+  const prevRestoreEpochRef = useRef(restoreEpoch);
+  const pendingRestoreZoomHydrationRef = useRef(false);
+  const prevInitialZoomOnRestoreRef = useRef(initialZoomScale);
+  useEffect(() => {
+    const restoreChanged = prevRestoreEpochRef.current !== restoreEpoch;
+    if (restoreChanged) {
+      prevRestoreEpochRef.current = restoreEpoch;
+      pendingRestoreZoomHydrationRef.current = true;
+    }
+    const zoomPropChanged = prevInitialZoomOnRestoreRef.current !== initialZoomScale;
+    prevInitialZoomOnRestoreRef.current = initialZoomScale;
+    if (!restoreChanged && !(pendingRestoreZoomHydrationRef.current && zoomPropChanged)) {
+      return;
+    }
+    if (zoomPropChanged) {
+      pendingRestoreZoomHydrationRef.current = false;
+    }
+    if (initialZoomScale !== undefined) {
+      const nextScale = clampZoomScale(initialZoomScale);
+      pendingScrollAnchorRef.current = null;
+      committedScrollScaleRef.current = nextScale;
+      updateTransform(
+        nextScale === 1
+          ? IDENTITY_TRANSFORM
+          : { scale: nextScale, panX: 0, panY: 0 },
+      );
+    }
+  }, [restoreEpoch, initialZoomScale, updateTransform]);
+
+  const prevHalfPageSyncRef = useRef({
+    restoreEpoch,
+    initialHalfPageMode,
+    halfPageModeDefault: settings.halfPageModeDefault,
+  });
+  useEffect(() => {
+    const prev = prevHalfPageSyncRef.current;
+    if (
+      prev.restoreEpoch === restoreEpoch &&
+      prev.initialHalfPageMode === initialHalfPageMode &&
+      prev.halfPageModeDefault === settings.halfPageModeDefault
+    ) {
+      return;
+    }
+    prevHalfPageSyncRef.current = {
+      restoreEpoch,
+      initialHalfPageMode,
+      halfPageModeDefault: settings.halfPageModeDefault,
+    };
+    const resolved = resolveHalfPageMode(
+      initialHalfPageMode,
+      settings.halfPageModeDefault,
+    );
+    setHalfPageMode(resolved);
+    if (!resolved) {
+      setHalfTurnPending(false);
+    }
+  }, [restoreEpoch, initialHalfPageMode, settings.halfPageModeDefault]);
+
+  const scrollPageLayoutsRef = useRef<
+    Array<{
+      pageNum: number;
+      layout: ReturnType<typeof computeFittedLayout>;
+    }>
+  >([]);
+
+  const captureScrollAnchor = useCallback(
+    (
+      clientX: number | null,
+      clientY: number | null,
+      fromScale: number,
+      toScale: number,
+      panDx = 0,
+      panDy = 0,
+    ) => {
+      if (!isScrollMode) return;
+      if (Math.abs(toScale - fromScale) <= 1e-6) return;
+      const sc = scrollContainerRef.current;
+      if (!sc) return;
+
+      const mode: 'vertical' | 'horizontal' =
+        readingMode === 'horizontal' ? 'horizontal' : 'vertical';
+      const scRect = sc.getBoundingClientRect();
+      const clientW = sc.clientWidth || viewportSizeRef.current.width;
+      const clientH = sc.clientHeight || viewportSizeRef.current.height;
+      const hasScRect = scRect.width > 0 && scRect.height > 0;
+
+      const rawOffsetX =
+        clientX !== null
+          ? hasScRect
+            ? clientX - scRect.left
+            : clientX
+          : clientW / 2;
+      const rawOffsetY =
+        clientY !== null
+          ? hasScRect
+            ? clientY - scRect.top
+            : clientY
+          : clientH / 2;
+      const viewportOffsetX = clampNumber(rawOffsetX, 0, clientW);
+      const viewportOffsetY = clampNumber(rawOffsetY, 0, clientH);
+      const captureOffsetX = clampNumber(viewportOffsetX - panDx, 0, clientW);
+      const captureOffsetY = clampNumber(viewportOffsetY - panDy, 0, clientH);
+
+      const existing = pendingScrollAnchorRef.current;
+      if (existing) {
+        existing.anchor = {
+          ...existing.anchor,
+          toScale,
+          viewportOffsetX,
+          viewportOffsetY,
+        };
+        existing.fallbackLeft = Math.max(
+          0,
+          computeAnchoredScrollOffset(
+            existing.fallbackLeft,
+            captureOffsetX,
+            fromScale,
+            toScale,
+          ) - panDx,
+        );
+        existing.fallbackTop = Math.max(
+          0,
+          computeAnchoredScrollOffset(
+            existing.fallbackTop,
+            captureOffsetY,
+            fromScale,
+            toScale,
+          ) - panDy,
+        );
+        return;
+      }
+
+      const domFrames = readLiveDomScrollFrames(sc);
+      const hasMockedScrollExtents = sc.scrollHeight > 0 || sc.scrollWidth > 0;
+      const boxFrames = buildScrollFrameMetricsFromBoxes(
+        scrollBoxesRef.current,
+        scrollPageLayoutsRef.current,
+        mode,
+        clientW,
+        clientH,
+      );
+      const sourceFrames = domFrames ?? boxFrames;
+      const captured = captureScrollFocalAnchorFromFrames(
+        sourceFrames,
+        mode,
+        sc.scrollLeft,
+        sc.scrollTop,
+        clientW,
+        clientH,
+        captureOffsetX,
+        captureOffsetY,
+        fromScale,
+        toScale,
+      );
+
+      const anchor: ScrollFocalAnchor = captured
+        ? {
+            ...captured,
+            viewportOffsetX,
+            viewportOffsetY,
+          }
+        : {
+            mode,
+            pageNum: currentPageRef.current,
+            relX: 0.5,
+            relY: 0.5,
+            viewportOffsetX,
+            viewportOffsetY,
+            fromScale,
+            toScale,
+          };
+
+      pendingScrollAnchorRef.current = {
+        anchor,
+        fallbackLeft: Math.max(
+          0,
+          computeAnchoredScrollOffset(
+            sc.scrollLeft,
+            captureOffsetX,
+            fromScale,
+            toScale,
+          ) - panDx,
+        ),
+        fallbackTop: Math.max(
+          0,
+          computeAnchoredScrollOffset(
+            sc.scrollTop,
+            captureOffsetY,
+            fromScale,
+            toScale,
+          ) - panDy,
+        ),
+        usesDomOrBoxes: Boolean(domFrames || hasMockedScrollExtents),
+      };
+    },
+    [isScrollMode, readingMode],
+  );
+
   const resetZoom = useCallback(() => {
     const prevScale = transformRef.current.scale;
+    if (Math.abs(prevScale - 1) <= 1e-6) {
+      if (Math.abs(committedScrollScaleRef.current - 1) <= 1e-6) {
+        pendingScrollAnchorRef.current = null;
+      }
+      if (transformRef.current.panX !== 0 || transformRef.current.panY !== 0) {
+        updateTransform(IDENTITY_TRANSFORM);
+      }
+      return;
+    }
     if (isScrollMode && scrollContainerRef.current && prevScale > 1.01) {
-      const sc = scrollContainerRef.current;
-      const anchorX = (sc.clientWidth || viewportSize.width) / 2;
-      const anchorY = (sc.clientHeight || viewportSize.height) / 2;
-      const baseLeft = pendingScrollAnchorRef.current?.left ?? sc.scrollLeft;
-      const baseTop = pendingScrollAnchorRef.current?.top ?? sc.scrollTop;
-      pendingScrollAnchorRef.current = {
-        left: computeAnchoredScrollOffset(baseLeft, anchorX, prevScale, 1),
-        top: computeAnchoredScrollOffset(baseTop, anchorY, prevScale, 1),
-      };
+      captureScrollAnchor(null, null, prevScale, 1);
+    } else if (Math.abs(committedScrollScaleRef.current - 1) <= 1e-6) {
+      pendingScrollAnchorRef.current = null;
     }
     updateTransform(IDENTITY_TRANSFORM);
-  }, [isScrollMode, updateTransform, viewportSize.width, viewportSize.height]);
+    onZoomScaleChangeRef.current?.(1);
+  }, [captureScrollAnchor, isScrollMode, updateTransform]);
 
   const effectiveHalfPageMode = !isScrollMode && halfPageMode;
 
@@ -447,10 +750,19 @@ export function ReaderView({
     setHalfTurnPending(false);
     setIsCropping(false);
     pendingScrollAnchorRef.current = null;
+    pinchStateRef.current = null;
+    pinchSourceRef.current = null;
+    isApplyingZoomAnchorRef.current = false;
     userScrolledSinceSyncRef.current = false;
     pendingScrollSyncRef.current = false;
     pendingSyncTargetPageRef.current = null;
-    resetZoom();
+    if (transformRef.current.panX !== 0 || transformRef.current.panY !== 0) {
+      updateTransform({
+        scale: transformRef.current.scale,
+        panX: 0,
+        panY: 0,
+      });
+    }
 
     async function openPdf() {
       try {
@@ -639,6 +951,7 @@ export function ReaderView({
     viewportSize.height,
     getCropRectForPage,
   ]);
+  scrollPageLayoutsRef.current = scrollPageLayouts;
 
   const { boxes: scrollBoxes } = useMemo(() => {
     const axis = readingMode === 'horizontal' ? 'horizontal' : 'vertical';
@@ -807,17 +1120,67 @@ export function ReaderView({
 
   // Apply anchored scroll offset after layout-scaled zoom updates
   useLayoutEffect(() => {
-    if (!isScrollMode) return;
-    const anchor = pendingScrollAnchorRef.current;
+    committedScrollScaleRef.current = transform.scale;
+    if (!isScrollMode) {
+      pendingScrollAnchorRef.current = null;
+      return;
+    }
+    const pending = pendingScrollAnchorRef.current;
     const sc = scrollContainerRef.current;
-    if (!anchor || !sc) return;
+    if (!pending || !sc) return;
+
     pendingScrollAnchorRef.current = null;
     pendingScrollSyncRef.current = false;
     pendingSyncTargetPageRef.current = null;
     userScrolledSinceSyncRef.current = true;
-    sc.scrollLeft = anchor.left;
-    sc.scrollTop = anchor.top;
-    setScrollPos(readingMode === 'horizontal' ? anchor.left : anchor.top);
+
+    const clientW = sc.clientWidth || viewportSizeRef.current.width;
+    const clientH = sc.clientHeight || viewportSizeRef.current.height;
+    let targetLeft = pending.fallbackLeft;
+    let targetTop = pending.fallbackTop;
+
+    if (pending.usesDomOrBoxes) {
+      const domFrames = readLiveDomScrollFrames(sc);
+      const targetFrame =
+        domFrames?.find((f) => f.pageNum === pending.anchor.pageNum) ??
+        buildScrollFrameMetricsFromBoxes(
+          scrollBoxesRef.current,
+          scrollPageLayoutsRef.current,
+          readingMode === 'horizontal' ? 'horizontal' : 'vertical',
+          clientW,
+          clientH,
+        ).find((f) => f.pageNum === pending.anchor.pageNum);
+
+      if (targetFrame) {
+        const resolved = resolveScrollTargetFromFocalAnchor(
+          pending.anchor,
+          targetFrame,
+          sc.scrollWidth,
+          sc.scrollHeight,
+          clientW,
+          clientH,
+        );
+        targetLeft = resolved.left;
+        targetTop = resolved.top;
+      }
+    }
+
+    isApplyingZoomAnchorRef.current = true;
+    try {
+      sc.scrollLeft = targetLeft;
+      sc.scrollTop = targetTop;
+    } finally {
+      isApplyingZoomAnchorRef.current = false;
+    }
+
+    const axisPos = readingMode === 'horizontal' ? sc.scrollLeft : sc.scrollTop;
+    setScrollPos(axisPos);
+    const axisExtent = readingMode === 'horizontal' ? clientW : clientH;
+    const detected = findActiveScrollPage(scrollBoxesRef.current, axisPos, axisExtent);
+    if (detected !== currentPageRef.current) {
+      setCurrentPage(detected);
+      onPageChangeRef.current?.(detected);
+    }
   }, [isScrollMode, readingMode, transform.scale]);
 
   // Sync scroll offset when opening a score at page > 1 or switching reading modes
@@ -921,6 +1284,9 @@ export function ReaderView({
   ]);
 
   const syncActivePageFromScroll = useCallback(() => {
+    if (isApplyingZoomAnchorRef.current || pendingScrollAnchorRef.current !== null) {
+      return;
+    }
     const sc = scrollContainerRef.current;
     if (!sc || !isScrollMode) return;
     userScrolledSinceSyncRef.current = true;
@@ -1173,33 +1539,34 @@ export function ReaderView({
   const pinchStateRef = useRef<{
     initialDist: number;
     initialMid: PinchPoint;
+    lastMid: PinchPoint;
     initialScale: number;
     initialPanX: number;
     initialPanY: number;
-    initialScrollLeft: number;
-    initialScrollTop: number;
   } | null>(null);
+  const pinchSourceRef = useRef<'stage' | 'canvas' | null>(null);
 
   const onPinchPanStart = useCallback((pointers: PinchPanPointerInput[]) => {
     if (pointers.length < 2) return;
+    if (pinchSourceRef.current === null) {
+      pinchSourceRef.current = 'canvas';
+    }
     const [p1, p2] = pointers;
     const dx = p2.clientX - p1.clientX;
     const dy = p2.clientY - p1.clientY;
     const dist = Math.max(1, Math.hypot(dx, dy));
+    const mid = {
+      x: (p1.clientX + p2.clientX) / 2,
+      y: (p1.clientY + p2.clientY) / 2,
+    };
     const current = transformRef.current;
     pinchStateRef.current = {
       initialDist: dist,
-      initialMid: {
-        x: (p1.clientX + p2.clientX) / 2,
-        y: (p1.clientY + p2.clientY) / 2,
-      },
+      initialMid: mid,
+      lastMid: mid,
       initialScale: current.scale,
       initialPanX: current.panX,
       initialPanY: current.panY,
-      initialScrollLeft:
-        pendingScrollAnchorRef.current?.left ?? scrollContainerRef.current?.scrollLeft ?? 0,
-      initialScrollTop:
-        pendingScrollAnchorRef.current?.top ?? scrollContainerRef.current?.scrollTop ?? 0,
     };
   }, []);
 
@@ -1215,51 +1582,87 @@ export function ReaderView({
         1,
         Math.hypot(p2.clientX - p1.clientX, p2.clientY - p1.clientY),
       );
+      const midX = (p1.clientX + p2.clientX) / 2;
+      const midY = (p1.clientY + p2.clientY) / 2;
+      const panDx = midX - ps.lastMid.x;
+      const panDy = midY - ps.lastMid.y;
+      ps.lastMid = { x: midX, y: midY };
+
       const nextScale = Math.max(
         1,
         Math.min(4, ps.initialScale * (dist / ps.initialDist)),
       );
 
       if (isScrollMode) {
+        const prevScale = transformRef.current.scale;
         const targetScale = nextScale <= 1.01 ? 1 : nextScale;
+        const scaleChanged = Math.abs(targetScale - prevScale) > 1e-6;
         const sc = scrollContainerRef.current;
-        if (sc) {
-          const scRect = sc.getBoundingClientRect();
-          const anchorX = Math.max(0, ps.initialMid.x - scRect.left);
-          const anchorY = Math.max(0, ps.initialMid.y - scRect.top);
-          pendingScrollAnchorRef.current = {
-            left: computeAnchoredScrollOffset(
-              ps.initialScrollLeft,
-              anchorX,
-              ps.initialScale,
-              targetScale,
-            ),
-            top: computeAnchoredScrollOffset(
-              ps.initialScrollTop,
-              anchorY,
-              ps.initialScale,
-              targetScale,
-            ),
-          };
+
+        if (!scaleChanged) {
+          if (sc && (panDx !== 0 || panDy !== 0)) {
+            const pending = pendingScrollAnchorRef.current;
+            if (pending) {
+              const clientW = sc.clientWidth || viewportSizeRef.current.width;
+              const clientH = sc.clientHeight || viewportSizeRef.current.height;
+              pending.anchor = {
+                ...pending.anchor,
+                viewportOffsetX: clampNumber(
+                  pending.anchor.viewportOffsetX + panDx,
+                  0,
+                  clientW,
+                ),
+                viewportOffsetY: clampNumber(
+                  pending.anchor.viewportOffsetY + panDy,
+                  0,
+                  clientH,
+                ),
+              };
+              pending.fallbackLeft = Math.max(0, pending.fallbackLeft - panDx);
+              pending.fallbackTop = Math.max(0, pending.fallbackTop - panDy);
+            } else {
+              const clientW = sc.clientWidth || viewportSizeRef.current.width;
+              const clientH = sc.clientHeight || viewportSizeRef.current.height;
+              const maxLeft =
+                sc.scrollWidth > 0
+                  ? Math.max(0, sc.scrollWidth - clientW)
+                  : Number.POSITIVE_INFINITY;
+              const maxTop =
+                sc.scrollHeight > 0
+                  ? Math.max(0, sc.scrollHeight - clientH)
+                  : Number.POSITIVE_INFINITY;
+              sc.scrollLeft = clampNumber(sc.scrollLeft - panDx, 0, maxLeft);
+              sc.scrollTop = clampNumber(sc.scrollTop - panDy, 0, maxTop);
+              syncActivePageFromScroll();
+            }
+          }
+          return;
         }
+
+        captureScrollAnchor(midX, midY, prevScale, targetScale, panDx, panDy);
         updateTransform(
           targetScale === 1
             ? IDENTITY_TRANSFORM
             : { scale: targetScale, panX: 0, panY: 0 },
         );
+        onZoomScaleChangeRef.current?.(targetScale);
         return;
       }
 
+      const prevPageScale = transformRef.current.scale;
       if (nextScale <= 1.01) {
-        updateTransform(IDENTITY_TRANSFORM);
+        if (Math.abs(prevPageScale - 1) > 1e-6 || transformRef.current.panX !== 0 || transformRef.current.panY !== 0) {
+          updateTransform(IDENTITY_TRANSFORM);
+        }
+        if (Math.abs(prevPageScale - 1) > 1e-6) {
+          onZoomScaleChangeRef.current?.(1);
+        }
         return;
       }
 
       const rect = stage.getBoundingClientRect();
       const centerX = rect.left + rect.width / 2;
       const centerY = rect.top + rect.height / 2;
-      const midX = (p1.clientX + p2.clientX) / 2;
-      const midY = (p1.clientY + p2.clientY) / 2;
 
       const contentX = (ps.initialMid.x - centerX - ps.initialPanX) / ps.initialScale;
       const contentY = (ps.initialMid.y - centerY - ps.initialPanY) / ps.initialScale;
@@ -1272,14 +1675,22 @@ export function ReaderView({
         panX: clamped.panX,
         panY: clamped.panY,
       });
+      if (Math.abs(nextScale - prevPageScale) > 1e-6) {
+        onZoomScaleChangeRef.current?.(nextScale);
+      }
     },
-    [clampPan, isScrollMode, updateTransform],
+    [captureScrollAnchor, clampPan, isScrollMode, syncActivePageFromScroll, updateTransform],
   );
 
   const onPinchPanEnd = useCallback(() => {
     pinchStateRef.current = null;
+    pinchSourceRef.current = null;
     if (transformRef.current.scale <= 1.03) {
       resetZoom();
+    } else if (
+      Math.abs(transformRef.current.scale - committedScrollScaleRef.current) <= 1e-6
+    ) {
+      pendingScrollAnchorRef.current = null;
     }
   }, [resetZoom]);
 
@@ -1291,7 +1702,7 @@ export function ReaderView({
   // Stage-level 2-finger gesture recognition & multi-touch abort coordination
   const onTwoFingerGestureRef = useRef(onTwoFingerGesture);
   onTwoFingerGestureRef.current = onTwoFingerGesture;
-  const stageTouchPointersRef = useRef<Set<number>>(new Set());
+  const stageTouchPointerCoordsRef = useRef<Map<number, PinchPoint>>(new Map());
   const stageMultiTouchActiveRef = useRef(false);
   const stageMultiTouchAbortListenersRef = useRef<Set<() => void>>(new Set());
   const registerMultiTouchAbort = useCallback((listener: () => void) => {
@@ -1299,6 +1710,12 @@ export function ReaderView({
     return () => {
       stageMultiTouchAbortListenersRef.current.delete(listener);
     };
+  }, []);
+
+  const updateScrollTouchAction = useCallback((multiTouch: boolean) => {
+    const sc = scrollContainerRef.current;
+    if (!sc) return;
+    sc.style.touchAction = multiTouch ? 'none' : '';
   }, []);
 
   const gestureRecognizerRef = useRef<TwoFingerGestureRecognizer | null>(null);
@@ -1332,9 +1749,10 @@ export function ReaderView({
 
   useEffect(() => {
     gestureRecognizerRef.current?.reset();
-    stageTouchPointersRef.current.clear();
+    stageTouchPointerCoordsRef.current.clear();
     stageMultiTouchActiveRef.current = false;
-  }, [score.id]);
+    updateScrollTouchAction(false);
+  }, [score.id, updateScrollTouchAction]);
 
   // Reading mode pointer gesture state (tap zones, swipe, 1-finger pan, 2-finger pinch)
   const activePointersRef = useRef<Map<number, PinchPoint>>(new Map());
@@ -1360,15 +1778,26 @@ export function ReaderView({
     );
   }
 
+  function toStageTouchPinchInputs(): PinchPanPointerInput[] {
+    return Array.from(stageTouchPointerCoordsRef.current.entries()).map(
+      ([pointerId, pt]) => ({
+        pointerId,
+        clientX: pt.x,
+        clientY: pt.y,
+      }),
+    );
+  }
+
   const clearStagePointers = useCallback(() => {
     if (pinchStateRef.current) {
       onPinchPanEnd();
     }
     activePointersRef.current.clear();
     singleGestureRef.current = null;
-    stageTouchPointersRef.current.clear();
+    stageTouchPointerCoordsRef.current.clear();
     stageMultiTouchActiveRef.current = false;
-  }, [onPinchPanEnd]);
+    updateScrollTouchAction(false);
+  }, [onPinchPanEnd, updateScrollTouchAction]);
 
   useEffect(() => {
     if (isAnnotating || isCropping) {
@@ -1377,8 +1806,9 @@ export function ReaderView({
       }
       activePointersRef.current.clear();
       singleGestureRef.current = null;
+      updateScrollTouchAction(false);
     }
-  }, [isAnnotating, isCropping, onPinchPanEnd]);
+  }, [isAnnotating, isCropping, onPinchPanEnd, updateScrollTouchAction]);
 
   useEffect(() => {
     const handleBlur = () => {
@@ -1398,13 +1828,19 @@ export function ReaderView({
 
   function handleStagePointerDown(e: ReactPointerEvent<HTMLDivElement>) {
     if (isIgnoredStageTarget(e.target)) return;
+    if (e.pointerType !== 'mouse' && e.button === 2) return;
 
     if (e.pointerType !== 'mouse') {
-      stageTouchPointersRef.current.add(e.pointerId);
-      if (stageTouchPointersRef.current.size >= 2) {
+      stageTouchPointerCoordsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (stageTouchPointerCoordsRef.current.size >= 2) {
         stageMultiTouchActiveRef.current = true;
+        updateScrollTouchAction(true);
         for (const listener of stageMultiTouchAbortListenersRef.current) {
           listener();
+        }
+        if (isAnnotating && !isCropping && pinchSourceRef.current === null) {
+          pinchSourceRef.current = 'stage';
+          onPinchPanStart(toStageTouchPinchInputs());
         }
       }
       gestureRecognizerRef.current?.onPointerDown({
@@ -1422,10 +1858,16 @@ export function ReaderView({
     activePointersRef.current.set(e.pointerId, pt);
 
     if (!isScrollMode || activePointersRef.current.size >= 2) {
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore synthetic events in tests that lack pointer capture.
+      const captureIds =
+        activePointersRef.current.size >= 2
+          ? Array.from(activePointersRef.current.keys())
+          : [e.pointerId];
+      for (const pid of captureIds) {
+        try {
+          e.currentTarget.setPointerCapture(pid);
+        } catch {
+          // Ignore synthetic events in tests that lack pointer capture.
+        }
       }
     }
 
@@ -1444,6 +1886,7 @@ export function ReaderView({
       if (singleGestureRef.current) {
         singleGestureRef.current.hadMultiTouch = true;
       }
+      pinchSourceRef.current = 'stage';
       onPinchPanStart(toPinchInputs());
     } else if (singleGestureRef.current) {
       singleGestureRef.current.hadMultiTouch = true;
@@ -1454,6 +1897,12 @@ export function ReaderView({
     if (isIgnoredStageTarget(e.target)) return;
 
     if (e.pointerType !== 'mouse') {
+      if (stageTouchPointerCoordsRef.current.has(e.pointerId)) {
+        stageTouchPointerCoordsRef.current.set(e.pointerId, {
+          x: e.clientX,
+          y: e.clientY,
+        });
+      }
       gestureRecognizerRef.current?.onPointerMove({
         pointerId: e.pointerId,
         pointerType: e.pointerType,
@@ -1462,7 +1911,17 @@ export function ReaderView({
       });
     }
 
-    if (isAnnotating || isCropping) return;
+    if (isAnnotating) {
+      if (
+        !isCropping &&
+        pinchSourceRef.current === 'stage' &&
+        stageTouchPointerCoordsRef.current.size >= 2
+      ) {
+        onPinchPanMove(toStageTouchPinchInputs());
+      }
+      return;
+    }
+    if (isCropping) return;
     if (!activePointersRef.current.has(e.pointerId)) return;
 
     const pt = { x: e.clientX, y: e.clientY };
@@ -1507,12 +1966,26 @@ export function ReaderView({
   }
 
   function handleStagePointerUp(e: ReactPointerEvent<HTMLDivElement>) {
+    if (e.pointerType !== 'mouse' && e.button === 2) return;
     releaseStagePointerCapture(e);
 
     if (e.pointerType !== 'mouse') {
-      stageTouchPointersRef.current.delete(e.pointerId);
-      if (stageTouchPointersRef.current.size === 0) {
+      const hadStageTouchPinch =
+        pinchSourceRef.current === 'stage' &&
+        stageTouchPointerCoordsRef.current.size >= 2;
+      stageTouchPointerCoordsRef.current.delete(e.pointerId);
+      if (stageTouchPointerCoordsRef.current.size < 2) {
+        updateScrollTouchAction(false);
+      }
+      if (stageTouchPointerCoordsRef.current.size === 0) {
         stageMultiTouchActiveRef.current = false;
+      }
+      if (
+        isAnnotating &&
+        hadStageTouchPinch &&
+        stageTouchPointerCoordsRef.current.size < 2
+      ) {
+        onPinchPanEnd();
       }
       if (!isIgnoredStageTarget(e.target)) {
         gestureRecognizerRef.current?.onPointerUp({
@@ -1617,11 +2090,25 @@ export function ReaderView({
   }
 
   function handleStagePointerCancel(e: ReactPointerEvent<HTMLDivElement>) {
+    if (e.pointerType !== 'mouse' && e.button === 2) return;
     releaseStagePointerCapture(e);
     if (e.pointerType !== 'mouse') {
-      stageTouchPointersRef.current.delete(e.pointerId);
-      if (stageTouchPointersRef.current.size === 0) {
+      const hadStageTouchPinch =
+        pinchSourceRef.current === 'stage' &&
+        stageTouchPointerCoordsRef.current.size >= 2;
+      stageTouchPointerCoordsRef.current.delete(e.pointerId);
+      if (stageTouchPointerCoordsRef.current.size < 2) {
+        updateScrollTouchAction(false);
+      }
+      if (stageTouchPointerCoordsRef.current.size === 0) {
         stageMultiTouchActiveRef.current = false;
+      }
+      if (
+        isAnnotating &&
+        hadStageTouchPinch &&
+        stageTouchPointerCoordsRef.current.size < 2
+      ) {
+        onPinchPanEnd();
       }
       gestureRecognizerRef.current?.onPointerCancel({
         pointerId: e.pointerId,
@@ -1641,10 +2128,23 @@ export function ReaderView({
   }
 
   function handleStageLostPointerCapture(e: ReactPointerEvent<HTMLDivElement>) {
-    if (stageTouchPointersRef.current.has(e.pointerId)) {
-      stageTouchPointersRef.current.delete(e.pointerId);
-      if (stageTouchPointersRef.current.size === 0) {
+    if (stageTouchPointerCoordsRef.current.has(e.pointerId)) {
+      const hadStageTouchPinch =
+        pinchSourceRef.current === 'stage' &&
+        stageTouchPointerCoordsRef.current.size >= 2;
+      stageTouchPointerCoordsRef.current.delete(e.pointerId);
+      if (stageTouchPointerCoordsRef.current.size < 2) {
+        updateScrollTouchAction(false);
+      }
+      if (stageTouchPointerCoordsRef.current.size === 0) {
         stageMultiTouchActiveRef.current = false;
+      }
+      if (
+        isAnnotating &&
+        hadStageTouchPinch &&
+        stageTouchPointerCoordsRef.current.size < 2
+      ) {
+        onPinchPanEnd();
       }
     }
     if (!activePointersRef.current.has(e.pointerId)) {
@@ -1664,6 +2164,37 @@ export function ReaderView({
     const stage = stageRef.current;
     if (!stage) return;
 
+    function handleTouchStart(e: TouchEvent) {
+      if (e.touches.length < 2) return;
+      if (
+        isCropping ||
+        modalOpen ||
+        bookmarksOpen ||
+        loadingPdf ||
+        loadErrorCode !== null
+      ) {
+        return;
+      }
+      if (isEditableTarget(e.target)) return;
+      if (
+        e.target instanceof Element &&
+        e.target.closest(
+          'button, input, textarea, select, [role="dialog"], .reader-hud-layer, .reader-slot-toolbar, .reader-slot-top-floating, .reader-slot-bottom-floating',
+        )
+      ) {
+        return;
+      }
+      e.preventDefault();
+    }
+
+    stage.addEventListener('touchstart', handleTouchStart, { passive: false });
+    return () => stage.removeEventListener('touchstart', handleTouchStart);
+  }, [isCropping, modalOpen, bookmarksOpen, loadingPdf, loadErrorCode]);
+
+  useEffect(() => {
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+
     function handleWheel(e: WheelEvent) {
       if (isCropping) return;
 
@@ -1675,25 +2206,21 @@ export function ReaderView({
           const factor = e.deltaY < 0 ? 1.12 : 0.89;
           const rawNext = Math.max(1, Math.min(4, prevScale * factor));
           const nextScale = rawNext <= 1.02 ? 1 : rawNext;
-          const sc = scrollContainerRef.current;
-          if (sc) {
-            const scRect = sc.getBoundingClientRect();
-            const anchorX =
-              e.clientX > 0 ? Math.max(0, e.clientX - scRect.left) : (sc.clientWidth || viewportSize.width) / 2;
-            const anchorY =
-              e.clientY > 0 ? Math.max(0, e.clientY - scRect.top) : (sc.clientHeight || viewportSize.height) / 2;
-            const baseLeft = pendingScrollAnchorRef.current?.left ?? sc.scrollLeft;
-            const baseTop = pendingScrollAnchorRef.current?.top ?? sc.scrollTop;
-            pendingScrollAnchorRef.current = {
-              left: computeAnchoredScrollOffset(baseLeft, anchorX, prevScale, nextScale),
-              top: computeAnchoredScrollOffset(baseTop, anchorY, prevScale, nextScale),
-            };
+          if (Math.abs(nextScale - prevScale) <= 1e-6) {
+            return;
           }
+          captureScrollAnchor(
+            e.clientX > 0 ? e.clientX : null,
+            e.clientY > 0 ? e.clientY : null,
+            prevScale,
+            nextScale,
+          );
           updateTransform(
             nextScale === 1
               ? IDENTITY_TRANSFORM
               : { scale: nextScale, panX: 0, panY: 0 },
           );
+          onZoomScaleChangeRef.current?.(nextScale);
           return;
         }
 
@@ -1711,13 +2238,34 @@ export function ReaderView({
       if (!e.ctrlKey && Math.abs(e.deltaY) === 0) return;
       if (!e.ctrlKey && transformRef.current.scale <= 1.01) return;
       e.preventDefault();
+      const prevScale = transformRef.current.scale;
       const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      const nextScale = Math.max(
-        1,
-        Math.min(4, transformRef.current.scale * factor),
-      );
-      if (nextScale <= 1.02) {
+      const rawNext = Math.max(1, Math.min(4, prevScale * factor));
+      const nextScale = rawNext <= 1.02 ? 1 : rawNext;
+      if (Math.abs(nextScale - prevScale) <= 1e-6) {
+        return;
+      }
+      if (nextScale === 1) {
         resetZoom();
+        return;
+      }
+      if (e.ctrlKey && (e.clientX > 0 || e.clientY > 0)) {
+        const rect = stageEl!.getBoundingClientRect();
+        const hasStageRect = rect.width > 0 && rect.height > 0;
+        const centerX = hasStageRect
+          ? rect.left + rect.width / 2
+          : viewportSize.width / 2;
+        const centerY = hasStageRect
+          ? rect.top + rect.height / 2
+          : viewportSize.height / 2;
+        const cx = e.clientX - centerX;
+        const cy = e.clientY - centerY;
+        const ratio = nextScale / prevScale;
+        const rawPanX = cx - (cx - transformRef.current.panX) * ratio;
+        const rawPanY = cy - (cy - transformRef.current.panY) * ratio;
+        const clamped = clampPan(rawPanX, rawPanY, nextScale);
+        updateTransform({ scale: nextScale, panX: clamped.panX, panY: clamped.panY });
+        onZoomScaleChangeRef.current?.(nextScale);
         return;
       }
       const clamped = clampPan(
@@ -1726,14 +2274,16 @@ export function ReaderView({
         nextScale,
       );
       updateTransform({ scale: nextScale, panX: clamped.panX, panY: clamped.panY });
+      onZoomScaleChangeRef.current?.(nextScale);
     }
 
-    stage.addEventListener('wheel', handleWheel, { passive: false });
-    return () => stage.removeEventListener('wheel', handleWheel);
+    stageEl.addEventListener('wheel', handleWheel, { passive: false });
+    return () => stageEl.removeEventListener('wheel', handleWheel);
   }, [
     isCropping,
     isScrollMode,
     readingMode,
+    captureScrollAnchor,
     clampPan,
     resetZoom,
     updateTransform,
@@ -1852,10 +2402,22 @@ export function ReaderView({
   const splitFrameH = Math.max(currLayout.frameH, nextLayout.frameH);
 
   return (
-    <div className="reader-root">
+    <div
+      className="reader-root"
+      onContextMenu={(e) => {
+        if (!isEditableTarget(e.target)) {
+          e.preventDefault();
+        }
+      }}
+    >
       <div
         ref={stageRef}
         className={`reader-stage ${isScrollMode ? 'is-scroll-mode' : ''}`}
+        onContextMenu={(e) => {
+          if (!isEditableTarget(e.target)) {
+            e.preventDefault();
+          }
+        }}
         onPointerDown={handleStagePointerDown}
         onPointerMove={handleStagePointerMove}
         onPointerUp={handleStagePointerUp}
@@ -1870,7 +2432,7 @@ export function ReaderView({
           <div className="reader-loading-state">
             <span>{loadErrorMessage}</span>
             <button type="button" className="hud-btn" onClick={onBackToLibrary}>
-              {t.reader.backToLibrary}
+              {t.common.back}
             </button>
           </div>
         ) : isScrollMode ? (
@@ -2189,10 +2751,10 @@ export function ReaderView({
         onTogglePiano={() => setPianoOpen(!pianoOpen)}
         onToggleHalfPageMode={() => {
           if (isScrollMode) return;
-          setHalfPageMode((prev) => {
-            if (prev) setHalfTurnPending(false);
-            return !prev;
-          });
+          const next = !halfPageMode;
+          if (!next) setHalfTurnPending(false);
+          setHalfPageMode(next);
+          onHalfPageModeChangeRef.current?.(next);
         }}
         onResetZoom={resetZoom}
         onHudHeightsChange={handleHudHeightsChange}
@@ -2248,14 +2810,16 @@ export function ReaderView({
           <div className="bookmarks-drawer">
             <div className="bookmarks-drawer-head">
               <h2>{t.reader.bookmarks}</h2>
-              <button
-                type="button"
-                className="hud-btn hud-btn-icon"
-                onClick={() => setBookmarksOpen(false)}
-                aria-label={t.common.close}
-              >
-                <X size={20} />
-              </button>
+              <Tooltip content={t.common.close}>
+                <button
+                  type="button"
+                  className="hud-btn hud-btn-icon"
+                  onClick={() => setBookmarksOpen(false)}
+                  aria-label={t.common.close}
+                >
+                  <X size={20} />
+                </button>
+              </Tooltip>
             </div>
 
             <form className="bookmark-add-form" onSubmit={handleAddBookmark}>
@@ -2300,14 +2864,16 @@ export function ReaderView({
                         })}
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      className="hud-btn hud-btn-icon"
-                      aria-label={t.common.delete}
-                      onClick={() => void handleDeleteBookmark(bm.id)}
-                    >
-                      <Trash2 size={16} />
-                    </button>
+                    <Tooltip content={t.common.delete}>
+                      <button
+                        type="button"
+                        className="hud-btn hud-btn-icon"
+                        aria-label={t.common.delete}
+                        onClick={() => void handleDeleteBookmark(bm.id)}
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    </Tooltip>
                   </div>
                 ))
               )}

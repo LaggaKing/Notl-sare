@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -13,15 +13,29 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type {
-  AppSettings,
-  CreateFromFolderMode,
-  FolderInspectionResult,
-  ScoreRecord,
-  Setlist,
-  SetlistItem,
+import {
+  createDefaultLibraryNavigationState,
+  type AppSettings,
+  type CreateFromFolderMode,
+  type FolderInspectionResult,
+  type ScoreRecord,
+  type Setlist,
+  type SetlistFilters,
+  type SetlistItem,
+  type SetlistItemFilters,
+  type SetlistItemSortField,
+  type SetlistSortField,
+  type SortDirection,
 } from '../../types';
 import { formatMessage, formatPitchLabel, useI18n } from '../../i18n';
+import { Tooltip } from '../common';
+import {
+  compareNullableNumber,
+  parseNullableTimestamp,
+  SortFilterControls,
+  type FilterSection,
+  type SortOption,
+} from './SortFilterControls';
 import {
   createSetlist,
   createSetlistsFromFolder,
@@ -40,6 +54,23 @@ export interface SetlistViewProps {
   onSetlistsChange: (nextSetlists: Setlist[]) => void;
   onOpenSetlist: (setlist: Setlist, startIndex?: number) => void;
   onScoresRefresh?: () => void | Promise<void>;
+  selectedSetlistId?: string | null;
+  onSelectedSetlistIdChange?: (id: string | null) => void;
+  setlistSort?: { field: SetlistSortField; dir: SortDirection };
+  onSetlistSortChange?: (next: {
+    field: SetlistSortField;
+    dir: SortDirection;
+  }) => void;
+  setlistFilters?: SetlistFilters;
+  onSetlistFiltersChange?: (next: SetlistFilters) => void;
+  setlistItemSort?: { field: SetlistItemSortField; dir: SortDirection };
+  onSetlistItemSortChange?: (next: {
+    field: SetlistItemSortField;
+    dir: SortDirection;
+  }) => void;
+  setlistItemFilters?: SetlistItemFilters;
+  onSetlistItemFiltersChange?: (next: SetlistItemFilters) => void;
+  hasLoadedSetlists?: boolean;
 }
 
 export function SetlistView({
@@ -49,10 +80,102 @@ export function SetlistView({
   onSetlistsChange,
   onOpenSetlist,
   onScoresRefresh,
+  selectedSetlistId: selectedSetlistIdProp,
+  onSelectedSetlistIdChange,
+  setlistSort: setlistSortProp,
+  onSetlistSortChange,
+  setlistFilters: setlistFiltersProp,
+  onSetlistFiltersChange,
+  setlistItemSort: setlistItemSortProp,
+  onSetlistItemSortChange,
+  setlistItemFilters: setlistItemFiltersProp,
+  onSetlistItemFiltersChange,
+  hasLoadedSetlists,
 }: SetlistViewProps) {
   const { language, t } = useI18n();
-  const [selectedId, setSelectedId] = useState<string | null>(
+  const defaults = useMemo(() => createDefaultLibraryNavigationState(), []);
+
+  const [internalSelectedId, setInternalSelectedId] = useState<string | null>(
     setlists[0]?.id ?? null,
+  );
+  const isControlledSelectedId = selectedSetlistIdProp !== undefined;
+  const selectedId = isControlledSelectedId
+    ? selectedSetlistIdProp
+    : internalSelectedId;
+  const setSelectedId = useCallback(
+    (id: string | null) => {
+      if (onSelectedSetlistIdChange) {
+        onSelectedSetlistIdChange(id);
+      }
+      if (!isControlledSelectedId) {
+        setInternalSelectedId(id);
+      }
+    },
+    [isControlledSelectedId, onSelectedSetlistIdChange],
+  );
+
+  const [internalSetlistSort, setInternalSetlistSort] = useState(
+    defaults.setlistSort,
+  );
+  const setlistSort = setlistSortProp ?? internalSetlistSort;
+  const updateSetlistSort = useCallback(
+    (next: { field: SetlistSortField; dir: SortDirection }) => {
+      if (onSetlistSortChange) {
+        onSetlistSortChange(next);
+      }
+      if (setlistSortProp === undefined) {
+        setInternalSetlistSort(next);
+      }
+    },
+    [onSetlistSortChange, setlistSortProp],
+  );
+
+  const [internalSetlistFilters, setInternalSetlistFilters] = useState(
+    defaults.setlistFilters,
+  );
+  const setlistFilters = setlistFiltersProp ?? internalSetlistFilters;
+  const updateSetlistFilters = useCallback(
+    (next: SetlistFilters) => {
+      if (onSetlistFiltersChange) {
+        onSetlistFiltersChange(next);
+      }
+      if (setlistFiltersProp === undefined) {
+        setInternalSetlistFilters(next);
+      }
+    },
+    [onSetlistFiltersChange, setlistFiltersProp],
+  );
+
+  const [internalSetlistItemSort, setInternalSetlistItemSort] = useState(
+    defaults.setlistItemSort,
+  );
+  const setlistItemSort = setlistItemSortProp ?? internalSetlistItemSort;
+  const updateSetlistItemSort = useCallback(
+    (next: { field: SetlistItemSortField; dir: SortDirection }) => {
+      if (onSetlistItemSortChange) {
+        onSetlistItemSortChange(next);
+      }
+      if (setlistItemSortProp === undefined) {
+        setInternalSetlistItemSort(next);
+      }
+    },
+    [onSetlistItemSortChange, setlistItemSortProp],
+  );
+
+  const [internalSetlistItemFilters, setInternalSetlistItemFilters] = useState(
+    defaults.setlistItemFilters,
+  );
+  const setlistItemFilters = setlistItemFiltersProp ?? internalSetlistItemFilters;
+  const updateSetlistItemFilters = useCallback(
+    (next: SetlistItemFilters) => {
+      if (onSetlistItemFiltersChange) {
+        onSetlistItemFiltersChange(next);
+      }
+      if (setlistItemFiltersProp === undefined) {
+        setInternalSetlistItemFilters(next);
+      }
+    },
+    [onSetlistItemFiltersChange, setlistItemFiltersProp],
   );
   const [newName, setNewName] = useState('');
   const [isRenaming, setIsRenaming] = useState(false);
@@ -84,15 +207,30 @@ export function SetlistView({
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [pickerOpen, folderChoice, busy]);
 
+  const hasSeenNonEmptySetlistsRef = useRef(setlists.length > 0);
+  if (setlists.length > 0) {
+    hasSeenNonEmptySetlistsRef.current = true;
+  }
+
   useEffect(() => {
+    if (hasLoadedSetlists === false) {
+      return;
+    }
     if (setlists.length === 0) {
-      setSelectedId(null);
+      if (
+        selectedId !== null &&
+        (hasLoadedSetlists === true ||
+          hasSeenNonEmptySetlistsRef.current ||
+          !isControlledSelectedId)
+      ) {
+        setSelectedId(null);
+      }
       return;
     }
     if (!selectedId || !setlists.some((s) => s.id === selectedId)) {
       setSelectedId(setlists[0].id);
     }
-  }, [setlists, selectedId]);
+  }, [hasLoadedSetlists, setlists, selectedId, setSelectedId, isControlledSelectedId]);
 
   const scoreById = useMemo(() => {
     const map = new Map<string, ScoreRecord>();
@@ -101,6 +239,142 @@ export function SetlistView({
     }
     return map;
   }, [scores]);
+
+  const filteredSetlists = useMemo(() => {
+    const filtered = setlists.filter((s) => {
+      const isFolderLinked = Boolean(s.sourceFolderPath);
+      if (setlistFilters.source === 'folder' && !isFolderLinked) return false;
+      if (setlistFilters.source === 'manual' && isFolderLinked) return false;
+      if (setlistFilters.emptiness === 'non_empty' && s.items.length === 0) {
+        return false;
+      }
+      if (setlistFilters.emptiness === 'empty' && s.items.length > 0) {
+        return false;
+      }
+      return true;
+    });
+
+    return [...filtered].sort((a, b) => {
+      let cmp = 0;
+      switch (setlistSort.field) {
+        case 'created': {
+          cmp = compareNullableNumber(
+            parseNullableTimestamp(a.createdAt),
+            parseNullableTimestamp(b.createdAt),
+            setlistSort.dir,
+          );
+          break;
+        }
+        case 'count': {
+          cmp =
+            setlistSort.dir === 'asc'
+              ? a.items.length - b.items.length
+              : b.items.length - a.items.length;
+          break;
+        }
+        case 'name':
+        default: {
+          const nameCmp = a.name.localeCompare(b.name, language, {
+            sensitivity: 'base',
+          });
+          cmp = setlistSort.dir === 'asc' ? nameCmp : -nameCmp;
+          break;
+        }
+      }
+      if (cmp !== 0) return cmp;
+      return a.name.localeCompare(b.name, language, { sensitivity: 'base' });
+    });
+  }, [setlists, setlistFilters, setlistSort, language]);
+
+  const setlistSortOptions: SortOption<SetlistSortField>[] = useMemo(
+    () => [
+      { field: 'name', label: t.library.sortFilter.sortName, defaultDir: 'asc' },
+      {
+        field: 'created',
+        label: t.library.sortFilter.sortCreated,
+        defaultDir: 'desc',
+      },
+      {
+        field: 'count',
+        label: t.library.sortFilter.sortPieceCount,
+        defaultDir: 'desc',
+      },
+    ],
+    [t.library.sortFilter],
+  );
+
+  const activeSetlistFilterCount =
+    (setlistFilters.source !== 'all' ? 1 : 0) +
+    (setlistFilters.emptiness !== 'all' ? 1 : 0);
+
+  const setlistFilterSections: FilterSection[] = useMemo(
+    () => [
+      {
+        id: 'source',
+        title: t.library.sortFilter.filterSectionSource,
+        items: [
+          {
+            kind: 'radio',
+            id: 'source-all',
+            label: t.library.sortFilter.filterAll,
+            selected: setlistFilters.source === 'all',
+            onSelect: () =>
+              updateSetlistFilters({ ...setlistFilters, source: 'all' }),
+          },
+          {
+            kind: 'radio',
+            id: 'source-folder',
+            label: t.library.sortFilter.filterFolderLinked,
+            selected: setlistFilters.source === 'folder',
+            onSelect: () =>
+              updateSetlistFilters({ ...setlistFilters, source: 'folder' }),
+          },
+          {
+            kind: 'radio',
+            id: 'source-manual',
+            label: t.library.sortFilter.filterManual,
+            selected: setlistFilters.source === 'manual',
+            onSelect: () =>
+              updateSetlistFilters({ ...setlistFilters, source: 'manual' }),
+          },
+        ],
+      },
+      {
+        id: 'content',
+        title: t.library.sortFilter.filterSectionContent,
+        items: [
+          {
+            kind: 'radio',
+            id: 'emptiness-all',
+            label: t.library.sortFilter.filterAll,
+            selected: setlistFilters.emptiness === 'all',
+            onSelect: () =>
+              updateSetlistFilters({ ...setlistFilters, emptiness: 'all' }),
+          },
+          {
+            kind: 'radio',
+            id: 'emptiness-non-empty',
+            label: t.library.sortFilter.filterNonEmpty,
+            selected: setlistFilters.emptiness === 'non_empty',
+            onSelect: () =>
+              updateSetlistFilters({
+                ...setlistFilters,
+                emptiness: 'non_empty',
+              }),
+          },
+          {
+            kind: 'radio',
+            id: 'emptiness-empty',
+            label: t.library.sortFilter.filterEmpty,
+            selected: setlistFilters.emptiness === 'empty',
+            onSelect: () =>
+              updateSetlistFilters({ ...setlistFilters, emptiness: 'empty' }),
+          },
+        ],
+      },
+    ],
+    [t.library.sortFilter, setlistFilters, updateSetlistFilters],
+  );
 
   const selectedSetlist = useMemo(
     () => setlists.find((s) => s.id === selectedId) ?? null,
@@ -112,19 +386,206 @@ export function SetlistView({
     return [...selectedSetlist.items].sort((a, b) => a.position - b.position);
   }, [selectedSetlist]);
 
-  const resolvedIndexByPos = useMemo(() => {
+  const indexedItems = useMemo(() => {
     let resolvedCount = 0;
-    return sortedItems.map((item) => {
-      if (!scoreById.has(item.scoreId)) {
-        return null;
-      }
-      const idx = resolvedCount;
-      resolvedCount += 1;
-      return idx;
+    return sortedItems.map((item, rawIdx) => {
+      const score = scoreById.get(item.scoreId);
+      const resolvedIdx = score ? resolvedCount++ : null;
+      return { item, rawIdx, resolvedIdx, score };
     });
   }, [sortedItems, scoreById]);
 
-  const hasAvailableScoresToOpen = resolvedIndexByPos.some((idx) => idx !== null);
+  const hasAvailableScoresToOpen = indexedItems.some(
+    (entry) => entry.resolvedIdx !== null,
+  );
+
+  const setlistItemTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const entry of indexedItems) {
+      if (!entry.score) continue;
+      for (const tag of entry.score.tags) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    for (const selectedTag of setlistItemFilters.tags) {
+      if (!counts.has(selectedTag)) {
+        counts.set(selectedTag, 0);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], language))
+      .map(([tag]) => tag);
+  }, [indexedItems, setlistItemFilters.tags, language]);
+
+  const activeItemFilterCount =
+    (setlistItemFilters.favorites ? 1 : 0) +
+    (setlistItemFilters.hasPitch ? 1 : 0) +
+    (setlistItemFilters.hasBpm ? 1 : 0) +
+    setlistItemFilters.tags.length;
+  const hasActiveItemFilters = activeItemFilterCount > 0;
+  const isCustomView =
+    setlistItemSort.field !== 'position' ||
+    setlistItemSort.dir === 'desc' ||
+    hasActiveItemFilters;
+
+  const visibleItems = useMemo(() => {
+    const filtered = indexedItems.filter((entry) => {
+      const { score } = entry;
+      if (setlistItemFilters.favorites && !score?.favorite) return false;
+      if (
+        setlistItemFilters.hasPitch &&
+        !(score?.savedPitch && score.savedPitch.midiNotes.length > 0)
+      ) {
+        return false;
+      }
+      if (
+        setlistItemFilters.hasBpm &&
+        (score?.savedBpm === null || score?.savedBpm === undefined)
+      ) {
+        return false;
+      }
+      if (
+        setlistItemFilters.tags.length > 0 &&
+        !(score && score.tags.some((tag) => setlistItemFilters.tags.includes(tag)))
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    return [...filtered].sort((a, b) => {
+      let cmp = 0;
+      switch (setlistItemSort.field) {
+        case 'title': {
+          const titleA = a.score?.title ?? a.item.scoreId;
+          const titleB = b.score?.title ?? b.item.scoreId;
+          const titleCmp = titleA.localeCompare(titleB, language, {
+            sensitivity: 'base',
+          });
+          cmp = setlistItemSort.dir === 'asc' ? titleCmp : -titleCmp;
+          break;
+        }
+        case 'recent': {
+          cmp = compareNullableNumber(
+            parseNullableTimestamp(a.score?.lastOpenedAt),
+            parseNullableTimestamp(b.score?.lastOpenedAt),
+            setlistItemSort.dir,
+          );
+          break;
+        }
+        case 'pages': {
+          cmp = compareNullableNumber(
+            a.score ? a.score.pageCount || 1 : null,
+            b.score ? b.score.pageCount || 1 : null,
+            setlistItemSort.dir,
+          );
+          break;
+        }
+        case 'bpm': {
+          cmp = compareNullableNumber(
+            a.score?.savedBpm ?? null,
+            b.score?.savedBpm ?? null,
+            setlistItemSort.dir,
+          );
+          break;
+        }
+        case 'position':
+        default: {
+          cmp =
+            setlistItemSort.dir === 'asc'
+              ? a.rawIdx - b.rawIdx
+              : b.rawIdx - a.rawIdx;
+          break;
+        }
+      }
+      if (cmp !== 0) return cmp;
+      return a.rawIdx - b.rawIdx;
+    });
+  }, [indexedItems, setlistItemFilters, setlistItemSort, language]);
+
+  const setlistItemSortOptions: SortOption<SetlistItemSortField>[] = useMemo(
+    () => [
+      {
+        field: 'position',
+        label: t.library.sortFilter.sortSetlistOrder,
+        defaultDir: 'asc',
+      },
+      { field: 'title', label: t.library.sortFilter.sortTitle, defaultDir: 'asc' },
+      {
+        field: 'recent',
+        label: t.library.sortFilter.sortRecent,
+        defaultDir: 'desc',
+      },
+      { field: 'pages', label: t.library.sortFilter.sortPages, defaultDir: 'asc' },
+      { field: 'bpm', label: t.library.sortFilter.sortBpm, defaultDir: 'asc' },
+    ],
+    [t.library.sortFilter],
+  );
+
+  const setlistItemFilterSections: FilterSection[] = useMemo(() => {
+    const toggleBoolean = (key: 'favorites' | 'hasPitch' | 'hasBpm') => {
+      updateSetlistItemFilters({
+        ...setlistItemFilters,
+        [key]: !setlistItemFilters[key],
+      });
+    };
+
+    const toggleTag = (tag: string) => {
+      const nextTags = setlistItemFilters.tags.includes(tag)
+        ? setlistItemFilters.tags.filter((item) => item !== tag)
+        : [...setlistItemFilters.tags, tag];
+      updateSetlistItemFilters({
+        ...setlistItemFilters,
+        tags: nextTags,
+      });
+    };
+
+    return [
+      {
+        id: 'status',
+        title: t.library.sortFilter.filterSectionStatus,
+        items: [
+          {
+            kind: 'toggle',
+            id: 'item-favorites',
+            label: t.library.sortFilter.filterFavorites,
+            checked: setlistItemFilters.favorites,
+            onToggle: () => toggleBoolean('favorites'),
+          },
+          {
+            kind: 'toggle',
+            id: 'item-hasPitch',
+            label: t.library.sortFilter.filterHasPitch,
+            checked: setlistItemFilters.hasPitch,
+            onToggle: () => toggleBoolean('hasPitch'),
+          },
+          {
+            kind: 'toggle',
+            id: 'item-hasBpm',
+            label: t.library.sortFilter.filterHasBpm,
+            checked: setlistItemFilters.hasBpm,
+            onToggle: () => toggleBoolean('hasBpm'),
+          },
+        ],
+      },
+      {
+        id: 'tags',
+        title: t.library.sortFilter.filterSectionTags,
+        items: setlistItemTags.map((tag) => ({
+          kind: 'toggle' as const,
+          id: `item-tag:${tag}`,
+          label: tag,
+          checked: setlistItemFilters.tags.includes(tag),
+          onToggle: () => toggleTag(tag),
+        })),
+      },
+    ];
+  }, [
+    t.library.sortFilter,
+    setlistItemFilters,
+    setlistItemTags,
+    updateSetlistItemFilters,
+  ]);
 
   const availableScoresToAdd = useMemo(() => {
     const existingIds = new Set(sortedItems.map((i) => i.scoreId));
@@ -346,27 +807,31 @@ export function SetlistView({
       {errorMessage && (
         <div className="library-status-banner" role="alert">
           <span>{errorMessage}</span>
-          <button
-            type="button"
-            className="lib-btn lib-btn-icon"
-            onClick={() => setErrorMessage(null)}
-            aria-label={t.common.close}
-          >
-            <X size={16} />
-          </button>
+          <Tooltip content={t.common.close}>
+            <button
+              type="button"
+              className="lib-btn lib-btn-icon"
+              onClick={() => setErrorMessage(null)}
+              aria-label={t.common.close}
+            >
+              <X size={16} />
+            </button>
+          </Tooltip>
         </div>
       )}
       {statusMessage && (
         <div className="library-status-banner" role="status">
           <span>{statusMessage}</span>
-          <button
-            type="button"
-            className="lib-btn lib-btn-icon"
-            onClick={() => setStatusMessage(null)}
-            aria-label={t.common.close}
-          >
-            <X size={16} />
-          </button>
+          <Tooltip content={t.common.close}>
+            <button
+              type="button"
+              className="lib-btn lib-btn-icon"
+              onClick={() => setStatusMessage(null)}
+              aria-label={t.common.close}
+            >
+              <X size={16} />
+            </button>
+          </Tooltip>
         </div>
       )}
       <div className="setlists-layout">
@@ -399,14 +864,33 @@ export function SetlistView({
           <span>{t.setlists.fromFolder}</span>
         </button>
 
+        {setlists.length > 0 && (
+          <SortFilterControls
+            compact
+            sortField={setlistSort.field}
+            sortDir={setlistSort.dir}
+            sortOptions={setlistSortOptions}
+            onSortChange={updateSetlistSort}
+            filterSections={setlistFilterSections}
+            activeFilterCount={activeSetlistFilterCount}
+            onClearFilters={() =>
+              updateSetlistFilters({ source: 'all', emptiness: 'all' })
+            }
+          />
+        )}
+
         {setlists.length === 0 ? (
           <div className="library-empty" style={{ margin: '8px 0', padding: '18px' }}>
             <ListMusic size={28} color="var(--accent)" />
             <h3>{t.setlists.emptyList}</h3>
             <p>{t.setlists.emptyListDescription}</p>
           </div>
+        ) : filteredSetlists.length === 0 ? (
+          <div className="library-empty" style={{ margin: '8px 0', padding: '18px' }}>
+            <p>{t.library.sortFilter.noMatchingSetlists}</p>
+          </div>
         ) : (
-          setlists.map((setlist) => (
+          filteredSetlists.map((setlist) => (
             <button
               key={setlist.id}
               type="button"
@@ -457,38 +941,42 @@ export function SetlistView({
                     <Check size={18} />
                     <span>{t.common.save}</span>
                   </button>
-                  <button
-                    type="button"
-                    className="lib-btn"
-                    onClick={() => setIsRenaming(false)}
-                  >
-                    <X size={18} />
-                  </button>
+                  <Tooltip content={t.common.cancel}>
+                    <button
+                      type="button"
+                      className="lib-btn lib-btn-icon"
+                      aria-label={t.common.cancel}
+                      onClick={() => setIsRenaming(false)}
+                    >
+                      <X size={18} />
+                    </button>
+                  </Tooltip>
                 </form>
               ) : (
                 <>
-                  <div>
+                  <div className="setlist-detail-main">
                     <h2 className="setlist-detail-title">{selectedSetlist.name}</h2>
-                    <span style={{ color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
-                      {formatMessage(t.common.piecesCount, {
-                        count: sortedItems.length,
-                      })}
-                    </span>
-                    {selectedSetlist.sourceFolderPath && (
-                      <div
-                        className="setlist-folder-meta"
-                        title={selectedSetlist.sourceFolderPath}
-                      >
-                        <Folder size={13} aria-hidden="true" />
-                        <span>
-                          {formatMessage(t.setlists.folderLinkedLabel, {
-                            path: selectedSetlist.sourceFolderPath,
-                          })}
-                        </span>
-                      </div>
-                    )}
+                    <div className="setlist-detail-sub">
+                      <span className="setlist-detail-count">
+                        {formatMessage(t.common.piecesCount, {
+                          count: sortedItems.length,
+                        })}
+                      </span>
+                      {selectedSetlist.sourceFolderPath && (
+                        <Tooltip content={selectedSetlist.sourceFolderPath}>
+                          <div className="setlist-folder-meta">
+                            <Folder size={13} aria-hidden="true" />
+                            <span>
+                              {formatMessage(t.setlists.folderLinkedLabel, {
+                                path: selectedSetlist.sourceFolderPath,
+                              })}
+                            </span>
+                          </div>
+                        </Tooltip>
+                      )}
+                    </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <div className="setlist-detail-actions">
                     <button
                       type="button"
                       className="lib-btn lib-btn-primary"
@@ -526,18 +1014,19 @@ export function SetlistView({
                       <Plus size={18} />
                       <span>{t.setlists.addScore}</span>
                     </button>
-                    <button
-                      type="button"
-                      className="lib-btn lib-btn-icon"
-                      aria-label={t.common.rename}
-                      title={t.common.rename}
-                      onClick={() => {
-                        setRenameDraft(selectedSetlist.name);
-                        setIsRenaming(true);
-                      }}
-                    >
-                      <Pencil size={18} />
-                    </button>
+                    <Tooltip content={t.common.rename}>
+                      <button
+                        type="button"
+                        className="lib-btn lib-btn-icon"
+                        aria-label={t.common.rename}
+                        onClick={() => {
+                          setRenameDraft(selectedSetlist.name);
+                          setIsRenaming(true);
+                        }}
+                      >
+                        <Pencil size={18} />
+                      </button>
+                    </Tooltip>
                     {confirmDeleteId === selectedSetlist.id ? (
                       <button
                         type="button"
@@ -549,20 +1038,40 @@ export function SetlistView({
                         <span>{t.common.confirmDelete}</span>
                       </button>
                     ) : (
-                      <button
-                        type="button"
-                        className="lib-btn lib-btn-icon"
-                        aria-label={t.common.delete}
-                        title={t.common.delete}
-                        onClick={() => setConfirmDeleteId(selectedSetlist.id)}
-                      >
-                        <Trash2 size={18} />
-                      </button>
+                      <Tooltip content={t.common.delete}>
+                        <button
+                          type="button"
+                          className="lib-btn lib-btn-icon"
+                          aria-label={t.common.delete}
+                          onClick={() => setConfirmDeleteId(selectedSetlist.id)}
+                        >
+                          <Trash2 size={18} />
+                        </button>
+                      </Tooltip>
                     )}
                   </div>
                 </>
               )}
             </div>
+
+            {(sortedItems.length > 0 || hasActiveItemFilters) && (
+              <SortFilterControls
+                sortField={setlistItemSort.field}
+                sortDir={setlistItemSort.dir}
+                sortOptions={setlistItemSortOptions}
+                onSortChange={updateSetlistItemSort}
+                filterSections={setlistItemFilterSections}
+                activeFilterCount={activeItemFilterCount}
+                onClearFilters={() =>
+                  updateSetlistItemFilters({
+                    favorites: false,
+                    hasPitch: false,
+                    hasBpm: false,
+                    tags: [],
+                  })
+                }
+              />
+            )}
 
             {sortedItems.length === 0 ? (
               <div className="library-empty">
@@ -576,11 +1085,14 @@ export function SetlistView({
                   <span>{t.setlists.addScore}</span>
                 </button>
               </div>
+            ) : visibleItems.length === 0 ? (
+              <div className="library-empty">
+                <p>{t.library.sortFilter.noMatchingItems}</p>
+              </div>
             ) : (
               <div className="setlist-items-list">
-                {sortedItems.map((item, idx) => {
-                  const score = scoreById.get(item.scoreId);
-                  const resolvedIdx = resolvedIndexByPos[idx];
+                {visibleItems.map((entry) => {
+                  const { item, rawIdx, resolvedIdx, score } = entry;
                   const pitchLabel = score?.savedPitch
                     ? formatPitchLabel(
                         score.savedPitch.midiNotes,
@@ -589,8 +1101,8 @@ export function SetlistView({
                       )
                     : '';
                   return (
-                    <div key={`${item.scoreId}-${idx}`} className="setlist-item-row">
-                      <span className="setlist-item-pos">{idx + 1}</span>
+                    <div key={`${item.scoreId}-${rawIdx}`} className="setlist-item-row">
+                      <span className="setlist-item-pos">{rawIdx + 1}</span>
                       <button
                         type="button"
                         className="setlist-item-info"
@@ -622,36 +1134,57 @@ export function SetlistView({
                         </div>
                       </button>
                       <div className="setlist-item-controls">
-                        <button
-                          type="button"
-                          className="lib-btn lib-btn-icon"
-                          disabled={idx === 0 || busy}
-                          aria-label={t.setlists.moveUp}
-                          title={t.setlists.moveUp}
-                          onClick={() => handleMoveItem(idx, -1)}
+                        <Tooltip
+                          content={t.setlists.moveUp}
+                          disabledReason={
+                            isCustomView
+                              ? t.library.sortFilter.reorderDisabledTooltip
+                              : undefined
+                          }
                         >
-                          <ArrowUp size={18} />
-                        </button>
-                        <button
-                          type="button"
-                          className="lib-btn lib-btn-icon"
-                          disabled={idx === sortedItems.length - 1 || busy}
-                          aria-label={t.setlists.moveDown}
-                          title={t.setlists.moveDown}
-                          onClick={() => handleMoveItem(idx, 1)}
+                          <button
+                            type="button"
+                            className="lib-btn lib-btn-icon"
+                            disabled={isCustomView || rawIdx === 0 || busy}
+                            aria-label={t.setlists.moveUp}
+                            onClick={() => handleMoveItem(rawIdx, -1)}
+                          >
+                            <ArrowUp size={18} />
+                          </button>
+                        </Tooltip>
+                        <Tooltip
+                          content={t.setlists.moveDown}
+                          disabledReason={
+                            isCustomView
+                              ? t.library.sortFilter.reorderDisabledTooltip
+                              : undefined
+                          }
                         >
-                          <ArrowDown size={18} />
-                        </button>
-                        <button
-                          type="button"
-                          className="lib-btn lib-btn-icon"
-                          disabled={busy}
-                          aria-label={t.setlists.removeItem}
-                          title={t.setlists.removeItem}
-                          onClick={() => handleRemoveItem(idx)}
-                        >
-                          <X size={18} />
-                        </button>
+                          <button
+                            type="button"
+                            className="lib-btn lib-btn-icon"
+                            disabled={
+                              isCustomView ||
+                              rawIdx === sortedItems.length - 1 ||
+                              busy
+                            }
+                            aria-label={t.setlists.moveDown}
+                            onClick={() => handleMoveItem(rawIdx, 1)}
+                          >
+                            <ArrowDown size={18} />
+                          </button>
+                        </Tooltip>
+                        <Tooltip content={t.setlists.removeItem}>
+                          <button
+                            type="button"
+                            className="lib-btn lib-btn-icon"
+                            disabled={busy}
+                            aria-label={t.setlists.removeItem}
+                            onClick={() => handleRemoveItem(rawIdx)}
+                          >
+                            <X size={18} />
+                          </button>
+                        </Tooltip>
                       </div>
                     </div>
                   );
@@ -678,17 +1211,19 @@ export function SetlistView({
           <div className="lib-modal-card">
             <div className="lib-modal-head">
               <h2>{t.setlists.chooseScore}</h2>
-              <button
-                type="button"
-                className="lib-btn lib-btn-icon"
-                aria-label={t.common.close}
-                onClick={() => {
-                  setPickerOpen(false);
-                  setPickerQuery('');
-                }}
-              >
-                <X size={20} />
-              </button>
+              <Tooltip content={t.common.close}>
+                <button
+                  type="button"
+                  className="lib-btn lib-btn-icon"
+                  aria-label={t.common.close}
+                  onClick={() => {
+                    setPickerOpen(false);
+                    setPickerQuery('');
+                  }}
+                >
+                  <X size={20} />
+                </button>
+              </Tooltip>
             </div>
             <div className="lib-modal-body scroll-area">
               <input
@@ -749,15 +1284,17 @@ export function SetlistView({
           <div className="lib-modal-card">
             <div className="lib-modal-head">
               <h2>{t.setlists.folderChoiceTitle}</h2>
-              <button
-                type="button"
-                className="lib-btn lib-btn-icon"
-                aria-label={t.common.close}
-                disabled={busy}
-                onClick={() => setFolderChoice(null)}
-              >
-                <X size={20} />
-              </button>
+              <Tooltip content={t.common.close}>
+                <button
+                  type="button"
+                  className="lib-btn lib-btn-icon"
+                  aria-label={t.common.close}
+                  disabled={busy}
+                  onClick={() => setFolderChoice(null)}
+                >
+                  <X size={20} />
+                </button>
+              </Tooltip>
             </div>
             <div className="lib-modal-body">
               <p style={{ margin: 0, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
